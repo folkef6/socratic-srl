@@ -76,6 +76,19 @@ impl Library {
         }))
     }
 
+    /// The level changes made in a session, oldest first, each with its concept's name.
+    pub fn level_changes_in_session(&self, session_id: i64) -> Result<Vec<(LevelChange, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT l.id, l.concept_id, l.session_id, l.from_level, l.to_level, l.reason, l.created_at, c.name
+             FROM level_changes l JOIN concepts c ON c.id = l.concept_id
+             WHERE l.session_id = ?1 ORDER BY l.id",
+        )?;
+        let changes = stmt
+            .query_map([session_id], |row| Ok((change_from_row(row)?, row.get(7)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(changes)
+    }
+
     /// A concept's level changes, oldest first.
     pub fn level_history(&self, concept_id: i64) -> Result<Vec<LevelChange>> {
         let mut stmt = self.conn.prepare(
@@ -83,20 +96,23 @@ impl Library {
              FROM level_changes WHERE concept_id = ?1 ORDER BY id",
         )?;
         let changes = stmt
-            .query_map([concept_id], |row| {
-                Ok(LevelChange {
-                    id: row.get(0)?,
-                    concept_id: row.get(1)?,
-                    session_id: row.get(2)?,
-                    from_level: row.get(3)?,
-                    to_level: row.get(4)?,
-                    reason: row.get(5)?,
-                    created_at: row.get(6)?,
-                })
-            })?
+            .query_map([concept_id], change_from_row)?
             .collect::<Result<_, _>>()?;
         Ok(changes)
     }
+}
+
+/// A level change from the first seven columns of a row, in table order.
+fn change_from_row(row: &rusqlite::Row) -> rusqlite::Result<LevelChange> {
+    Ok(LevelChange {
+        id: row.get(0)?,
+        concept_id: row.get(1)?,
+        session_id: row.get(2)?,
+        from_level: row.get(3)?,
+        to_level: row.get(4)?,
+        reason: row.get(5)?,
+        created_at: row.get(6)?,
+    })
 }
 
 #[cfg(test)]
@@ -140,6 +156,25 @@ mod tests {
             .map(|change| (change.from_level.value(), change.to_level.value()))
             .collect();
         assert_eq!(history, [(0, 4), (4, 2)]);
+    }
+
+    #[test]
+    fn changes_are_listed_per_session_with_names() {
+        let (_dir, mut library) = library();
+        let id = concept(&mut library);
+        let subject = library.subjects().unwrap()[0].id;
+        let session = library
+            .create_session(subject, crate::library::SessionKind::DeepDive, &[id])
+            .unwrap();
+        library.set_level(id, level(1), "by hand", None).unwrap();
+        library
+            .set_level(id, level(3), "in the session", Some(session.id))
+            .unwrap();
+
+        let changes = library.level_changes_in_session(session.id).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0.reason, "in the session");
+        assert_eq!(changes[0].1, "Hooks");
     }
 
     #[test]

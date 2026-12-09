@@ -5,15 +5,17 @@
 pub mod context;
 pub mod tools;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
-use crate::library::{Library, Message, NoteEdit, Role, Session, SessionKind};
+use crate::library::{
+    Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
+};
 use crate::notes::parent;
 use crate::sidecar::{FromSidecar, Sidecar, SidecarCommand, ToSidecar};
 pub use tools::Change;
@@ -53,15 +55,25 @@ pub enum TutorEvent {
     TurnComplete {
         message: Option<Message>,
     },
+    /// The tutor's turn ended in an error. The learner can answer or try again.
     TurnFailed {
         error: String,
     },
-    /// Something the tutor changed with a tool: a level, a new concept.
+    /// A problem that didn't stop the turn, such as a failed database write.
+    Error {
+        error: String,
+    },
+    /// Something the tutor changed with a tool: a level, a new concept, the map.
     Change {
         change: Change,
     },
     NoteEdited {
         edit: NoteEdit,
+    },
+    /// The tutor proposed a structure for the subject. It waits until the learner
+    /// accepts it or asks for changes ([`Tutor::answer_proposal`]).
+    Proposal {
+        structure: Structure,
     },
     /// The session ended as it should: its note is written and the tutor said goodbye.
     Ended {
@@ -75,12 +87,50 @@ pub enum TutorEvent {
 
 pub type TutorEvents = mpsc::UnboundedReceiver<TutorEvent>;
 
+/// The learner's answer to a proposed structure.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalAnswer {
+    /// Save this structure: the proposal, possibly edited.
+    Accept { structure: Structure },
+    /// Don't save anything; the tutor should propose again with this in mind.
+    Revise { feedback: String },
+}
+
+/// Everything the session screen shows, to build it when it opens. Later changes
+/// arrive as [`TutorEvent`]s.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionView {
+    pub session: Session,
+    pub subject: Subject,
+    pub focus: Vec<Concept>,
+    pub messages: Vec<Message>,
+    /// The level changes made in the session so far.
+    pub changes: Vec<Change>,
+    pub note_edits: Vec<NoteEdit>,
+    /// The session note, once the session has ended.
+    pub note: Option<String>,
+    /// Whether the conversation is running. A session that hasn't ended and isn't
+    /// running can be resumed.
+    pub running: bool,
+    /// A proposed structure waiting for the learner.
+    pub proposal: Option<Structure>,
+}
+
+/// A session whose conversation is running.
+struct Live {
+    to_ui: mpsc::UnboundedSender<TutorEvent>,
+    /// A proposed structure waiting for the learner, with the tool call to answer.
+    proposal: Option<(String, Structure)>,
+}
+
+type LiveSessions = Arc<Mutex<HashMap<i64, Live>>>;
+
 pub struct Tutor {
     library: Arc<Mutex<Library>>,
     config: TutorConfig,
     sidecar: tokio::sync::Mutex<Option<Arc<Sidecar>>>,
-    /// Sessions whose conversation is running.
-    running: Arc<Mutex<HashSet<i64>>>,
+    live: LiveSessions,
 }
 
 impl Tutor {
@@ -89,7 +139,7 @@ impl Tutor {
             library,
             config,
             sidecar: tokio::sync::Mutex::new(None),
-            running: Arc::default(),
+            live: Arc::default(),
         }
     }
 
@@ -152,6 +202,12 @@ impl Tutor {
         Ok(message)
     }
 
+    /// Asks the tutor to wrap up: update the notes, end the session with its note, and
+    /// say goodbye. The request is part of the transcript, as an app message.
+    pub async fn request_end(&self, session_id: i64) -> Result<Message> {
+        self.send(session_id, context::END_REQUEST).await
+    }
+
     /// Stops a session's conversation without ending the session, which can then be
     /// resumed. Ending a session is the tutor's job, with its session note.
     pub async fn stop(&self, session_id: i64) -> Result<()> {
@@ -163,8 +219,105 @@ impl Tutor {
             .await
     }
 
+    /// Answers the structure the tutor proposed. Accepting saves it (refused, with the
+    /// proposal still waiting, if it doesn't check out) and makes its concepts the
+    /// session's focus; the tutor is then shown the map with their ids.
+    pub async fn answer_proposal(&self, session_id: i64, answer: ProposalAnswer) -> Result<()> {
+        let sidecar = self.running_sidecar(session_id).await?;
+        let (call, proposed, to_ui) = {
+            let mut live = lock(&self.live);
+            let session = live
+                .get_mut(&session_id)
+                .ok_or_else(|| Error::Invalid("the session isn't running".into()))?;
+            let (call, proposed) = session
+                .proposal
+                .take()
+                .ok_or_else(|| Error::Invalid("there is no proposal waiting".into()))?;
+            (call, proposed, session.to_ui.clone())
+        };
+
+        let text = match answer {
+            ProposalAnswer::Accept { structure } => {
+                let applied = {
+                    let mut library = lock(&self.library);
+                    apply_proposal(&mut library, session_id, &structure)
+                };
+                match applied {
+                    Ok((change, map)) => {
+                        let _ = to_ui.send(TutorEvent::Change { change });
+                        let edited = if structure == proposed {
+                            "The learner accepted your structure as proposed."
+                        } else {
+                            "The learner edited your structure, then accepted it. Go by the map \
+                             below, not by your proposal."
+                        };
+                        format!(
+                            "{edited} It is saved, and its concepts are this session's focus. The map, \
+                             with the ids to use:\n\n{map}"
+                        )
+                    }
+                    Err(error) => {
+                        // Still waiting: the learner can fix it and accept again.
+                        if let Some(session) = lock(&self.live).get_mut(&session_id) {
+                            session.proposal = Some((call, proposed));
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            ProposalAnswer::Revise { feedback } => format!(
+                "The learner wants changes before accepting anything. Their feedback:\n\n{}\n\n\
+                 Propose the structure again with propose_structure.",
+                feedback.trim()
+            ),
+        };
+        sidecar
+            .send(&ToSidecar::ToolResult {
+                call,
+                ok: true,
+                text,
+            })
+            .await
+    }
+
+    /// Everything the session screen needs to show a session.
+    pub fn view(&self, session_id: i64) -> Result<SessionView> {
+        let library = lock(&self.library);
+        let session = library.session(session_id)?;
+        let subject = library.subject(session.subject_id)?;
+        let focus = session
+            .focus
+            .iter()
+            .map(|&id| library.concept(id))
+            .collect::<Result<_>>()?;
+        let changes = library
+            .level_changes_in_session(session_id)?
+            .into_iter()
+            .map(|(change, concept)| Change::LevelChanged { change, concept })
+            .collect();
+        let note = match &session.note_path {
+            Some(path) => Some(library.notes().read(path)?),
+            None => None,
+        };
+        let (running, proposal) = match lock(&self.live).get(&session_id) {
+            Some(live) => (true, live.proposal.as_ref().map(|(_, s)| s.clone())),
+            None => (false, None),
+        };
+        Ok(SessionView {
+            messages: library.messages(session_id)?,
+            note_edits: library.note_edits(session_id)?,
+            session,
+            subject,
+            focus,
+            changes,
+            note,
+            running,
+            proposal,
+        })
+    }
+
     pub fn is_running(&self, session_id: i64) -> bool {
-        lock(&self.running).contains(&session_id)
+        lock(&self.live).contains_key(&session_id)
     }
 
     async fn launch(
@@ -175,23 +328,33 @@ impl Tutor {
         resume: Option<String>,
         opening: &str,
     ) -> Result<TutorEvents> {
-        if !lock(&self.running).insert(session.id) {
-            return Err(Error::Invalid("the session is already running".into()));
+        let (to_ui, events) = mpsc::unbounded_channel();
+        {
+            let mut live = lock(&self.live);
+            if live.contains_key(&session.id) {
+                return Err(Error::Invalid("the session is already running".into()));
+            }
+            live.insert(
+                session.id,
+                Live {
+                    to_ui: to_ui.clone(),
+                    proposal: None,
+                },
+            );
         }
         let sidecar = match self.sidecar().await {
             Ok(sidecar) => sidecar,
             Err(error) => {
-                lock(&self.running).remove(&session.id);
+                lock(&self.live).remove(&session.id);
                 return Err(error);
             }
         };
 
         let from_sidecar = sidecar.subscribe(session.id);
-        let (to_ui, events) = mpsc::unbounded_channel();
         let runner = Runner {
             library: self.library.clone(),
             sidecar: sidecar.clone(),
-            running: self.running.clone(),
+            live: self.live.clone(),
             session: session.clone(),
             notes_dir: notes_dir.clone(),
             resuming: resume.is_some(),
@@ -236,11 +399,31 @@ impl Tutor {
     }
 }
 
+/// Saves an accepted structure and makes its concepts the session's focus. Returns the
+/// change to show and the map to give the tutor.
+fn apply_proposal(
+    library: &mut Library,
+    session_id: i64,
+    structure: &Structure,
+) -> Result<(Change, String)> {
+    let subject_id = library.session(session_id)?.subject_id;
+    let applied = library.apply_structure(subject_id, structure)?;
+    library.add_session_focus(session_id, &applied.concept_ids)?;
+    let change = Change::MapExtended {
+        new_areas: applied.new_areas,
+        new_concepts: applied.new_concepts,
+    };
+    Ok((
+        change,
+        context::render_map(&library.subject_map(subject_id)?),
+    ))
+}
+
 /// Handles one session's messages from the sidecar until its conversation closes.
 struct Runner {
     library: Arc<Mutex<Library>>,
     sidecar: Arc<Sidecar>,
-    running: Arc<Mutex<HashSet<i64>>>,
+    live: LiveSessions,
     session: Session,
     notes_dir: PathBuf,
     resuming: bool,
@@ -272,7 +455,11 @@ impl Runner {
                     };
                     match message {
                         Ok(message) => self.emit(TutorEvent::TurnComplete { message }),
-                        Err(error) => self.report::<()>(Err(error)),
+                        Err(error) => {
+                            // The reply couldn't be stored, but the turn is still over.
+                            self.report::<()>(Err(error));
+                            self.emit(TutorEvent::TurnComplete { message: None });
+                        }
                     }
                     if ended.is_some() {
                         self.stop().await;
@@ -287,8 +474,15 @@ impl Runner {
                 FromSidecar::ToolCall {
                     call, name, input, ..
                 } => {
-                    let outcome =
-                        tools::handle(&mut lock(&self.library), &self.session, &name, input);
+                    let outcome = if name == "propose_structure" {
+                        match self.propose(&call, input) {
+                            // Waiting for the learner; answered by Tutor::answer_proposal.
+                            None => continue,
+                            Some(refusal) => refusal,
+                        }
+                    } else {
+                        tools::handle(&mut lock(&self.library), &self.session, &name, input)
+                    };
                     match outcome.change {
                         Some(Change::SessionEnded { session }) => ended = Some(session),
                         Some(change) => self.emit(TutorEvent::Change { change }),
@@ -338,7 +532,37 @@ impl Runner {
             }
         }
         self.sidecar.unsubscribe(self.session.id);
-        lock(&self.running).remove(&self.session.id);
+        lock(&self.live).remove(&self.session.id);
+    }
+
+    /// A proposed structure: refused at once if it can't be used, otherwise kept until
+    /// the learner answers it. Returns the refusal, or `None` when it is waiting.
+    fn propose(&self, call: &str, input: serde_json::Value) -> Option<tools::ToolOutcome> {
+        let refuse = |text: String| {
+            Some(tools::ToolOutcome {
+                ok: false,
+                text,
+                change: None,
+            })
+        };
+        if self.session.kind != SessionKind::Placement {
+            return refuse(
+                "propose_structure is only for placement sessions; add a single concept with add_concept".into(),
+            );
+        }
+        let structure: Structure = match serde_json::from_value(input) {
+            Ok(structure) => structure,
+            Err(error) => return refuse(format!("invalid input: {error}")),
+        };
+        if let Err(error) = lock(&self.library).check_structure(self.session.subject_id, &structure)
+        {
+            return refuse(format!("{error}. Fix it and propose again."));
+        }
+        if let Some(live) = lock(&self.live).get_mut(&self.session.id) {
+            live.proposal = Some((call.to_owned(), structure.clone()));
+        }
+        self.emit(TutorEvent::Proposal { structure });
+        None
     }
 
     /// The SDK couldn't continue its stored conversation. Forget it, so the next resume
@@ -380,7 +604,7 @@ impl Runner {
     /// Shows an error that doesn't stop the session, such as a failed database write.
     fn report<T>(&self, result: Result<T>) {
         if let Err(error) = result {
-            self.emit(TutorEvent::TurnFailed {
+            self.emit(TutorEvent::Error {
                 error: error.to_string(),
             });
         }

@@ -193,6 +193,31 @@ impl Library {
         ids.into_iter().map(|id| self.session(id)).collect()
     }
 
+    /// Adds concepts to a session's focus, after those it has, skipping ones it has
+    /// already. A placement session gets its concepts once the structure is saved.
+    pub fn add_session_focus(&mut self, session_id: i64, concept_ids: &[i64]) -> Result<Session> {
+        let session = self.session(session_id)?;
+        for &concept_id in concept_ids {
+            if subject_of_concept(&self.conn, concept_id)? != session.subject_id {
+                return Err(Error::Invalid(format!(
+                    "concept {concept_id} is not in this subject"
+                )));
+            }
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO session_focus (session_id, concept_id, position)
+                 VALUES (?1, ?2, (SELECT COALESCE(MAX(position) + 1, 0) FROM session_focus WHERE session_id = ?1))",
+            )?;
+            for concept_id in concept_ids {
+                insert.execute(params![session_id, concept_id])?;
+            }
+        }
+        tx.commit()?;
+        self.session(session_id)
+    }
+
     pub fn set_sdk_session_id(&mut self, id: i64, sdk_session_id: Option<&str>) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE sessions SET sdk_session_id = ?1 WHERE id = ?2",
@@ -445,6 +470,20 @@ mod tests {
             library.create_session(subject, SessionKind::Check, &[joins.id]),
             Err(Error::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn focus_can_grow_without_duplicates() {
+        let (_dir, mut library) = library();
+        let (subject, hooks, state) = setup(&mut library);
+        let session = library
+            .create_session(subject, SessionKind::Placement, &[])
+            .unwrap();
+        library.add_session_focus(session.id, &[hooks]).unwrap();
+        let session = library
+            .add_session_focus(session.id, &[state, hooks])
+            .unwrap();
+        assert_eq!(session.focus, [hooks, state]);
     }
 
     #[test]

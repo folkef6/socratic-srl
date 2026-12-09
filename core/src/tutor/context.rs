@@ -20,6 +20,10 @@ pub const OPENING: &str = "(App: The session starts now. Begin as this kind of s
 pub const RESUMED: &str =
     "(App: The learner is back after an interruption. Pick up where you left off, briefly.)";
 
+/// Sent when the learner presses End session.
+pub const END_REQUEST: &str = "(App: The learner wants to end the session now. Wrap up: bring the \
+     notes up to date, call end_session with the session note, then say a brief goodbye.)";
+
 /// The system prompt of a session.
 pub fn system_prompt(library: &Library, session: &Session) -> Result<String> {
     let map = library.subject_map(session.subject_id)?;
@@ -127,11 +131,20 @@ fn write_session(out: &mut String, session: &Session, concepts: &HashMap<i64, &C
     out.push_str("\n# This session\n\n");
     out.push_str(match session.kind {
         SessionKind::Placement => {
-            "This is a **placement** session: find out where the learner stands, without teaching. \
-             For each area of the focus concepts, ask three to five diagnostic questions, one at a \
-             time, from easy to hard. Then give each concept a starting level with `set_level`, \
-             saying what the diagnostic showed. If the map lacks a concept the learner will need, \
-             add it with `add_concept`. Write what you learn about the learner into `subject.md`."
+            "This is a **placement** session: map out the subject and find out where the learner \
+             stands, without teaching.\n\n\
+             1. If the map below doesn't cover what the learner wants to learn, ask one or two short \
+             questions about their background and goal. Then propose areas and concepts with \
+             `propose_structure`: 3 to 8 areas, each with 3 to 8 concepts, and the prerequisites \
+             between them. A concept is one idea that can be taught and checked in a single \
+             session. The learner sees your proposal in an editor, and the call returns once they \
+             accept it (perhaps edited) or ask for changes. Don't continue before it returns.\n\
+             2. Then, area by area, ask three to five diagnostic questions, one at a time, from \
+             easy to hard, choosing them to reveal as many concepts' levels as possible.\n\
+             3. Give every concept a starting level with `set_level`, saying what the diagnostic \
+             showed. Where you infer a level from answers about related concepts, say so in the \
+             reason.\n\
+             4. Write what you learned about the learner into `subject.md`, then end the session."
         }
         SessionKind::DeepDive => {
             "This is a **deep dive** into the focus concept below. Before teaching anything, ask \

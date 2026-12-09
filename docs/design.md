@@ -201,7 +201,8 @@ Write:
 - `set_level(concept_id, level, reason)`.
 - `add_concept(area_id, name, scope, prerequisite_ids)` - creates the database row and the note.
 - `end_session(note)` - saves the session note and ends the session. The conversation stops after that turn, so the goodbye still arrives.
-- Not built yet: `rate_review(concept, rating, reason)`, once per concept per session, comes with scheduling (§15 step 4); `propose_structure(areas, concepts, prerequisites)`, for placement, shown to you for editing before it is saved, comes with the session screen (step 3).
+- `propose_structure(areas)` - placement only: areas, each with concepts (name, scope, prerequisites by name). The app checks it (names, duplicates, unknown prerequisites, cycles) and shows it to you in an editor. The call waits until you answer: *Save this map* applies your edited version (matching existing areas and concepts by name, adding the rest to the session's focus) and tells Claude the saved map and whether you changed it; *Ask for changes* sends your feedback back as the tool's answer, and Claude proposes again.
+- Not built yet: `rate_review(concept, rating, reason)`, once per concept per session, comes with scheduling (§15 step 4).
 
 Concepts and areas are named by id: the map shows `[12] useEffect lifecycle`. A refused call (a concept from another subject, a level of 9, an empty reason) comes back to Claude as a tool error that explains what to do instead.
 
@@ -232,7 +233,9 @@ What Claude changes shows up live in a side panel of the session screen: level c
   - Rust → sidecar: `start` (system prompt, model, effort, notes folder, optional resume id, opening message), `user_message`, `tool_result` (call id, ok, text), `stop`.
   - Sidecar → Rust: `started` (the SDK's session id), `text_delta` (streamed text), `turn_complete` (the whole reply of a turn, text blocks around tool calls joined), `turn_failed`, `tool_call` (call id, name, input), `note_edited` (path, old and new text), `closed` (optional error).
   The full protocol is at the top of `sidecar/index.ts`. A session is one live `query()` whose `prompt` is an async queue the sidecar pushes your messages into. `includePartialMessages` gives the streamed text. The tutor speaks first: `start` carries an opening message from the app, marked "(App: ...)", which is not stored in the transcript.
-- **Rust side.** `core/src/sidecar.rs` runs the process and routes each session's messages to its own channel. `core/src/tutor/` builds the system prompt (`context.rs`, with the instructions in `instructions.md`), carries out tool calls (`tools.rs`), and runs each session (`mod.rs`): storing the transcript, applying tool calls, and reporting `TutorEvent`s for the session screen. `core/tests/fake_sidecar.mjs` speaks the protocol without Claude, for tests. `cargo run --example tutor -- <folder>` runs a real session in the terminal.
+- **Rust side.** `core/src/sidecar.rs` runs the process and routes each session's messages to its own channel. `core/src/tutor/` builds the system prompt (`context.rs`, with the instructions in `instructions.md`), carries out tool calls (`tools.rs`), and runs each session (`mod.rs`): storing the transcript, applying tool calls, and reporting `TutorEvent`s for the session screen. `core/tests/fake_sidecar.mjs` speaks the protocol without Claude, for tests.
+- **Tauri side.** `src-tauri/src/lib.rs` holds the library and the tutor, exposes them as commands (subjects, maps, notes, starting, resuming, sending, ending, answering a proposal, and a `session_view` with everything the session screen needs), and forwards each session's `TutorEvent`s to the frontend as one `tutor-event` event. A `TutorEvent::Error` reports something that went wrong without stopping the turn (a reply that could not be stored, say); `turn_failed` and `closed` end the turn or the conversation.
+- **Frontend.** React in `src/`. `events.ts` listens once and keeps events per session until the session screen subscribes, so nothing is lost while it loads; the screen loads the stored session and then applies events, dropping repeats by id (`sessionState.ts`).
 - **Rust owns all state.** The sidecar holds no data. It can be restarted at any time, and the session resumed (§8.4).
 - **Database location.** `~/.local/share/<app identifier>/socratic-srl.sqlite`.
 
@@ -288,6 +291,6 @@ In order, each step usable before the next:
 
 1. Workspace, database, notes folder, and the core types with tests (subjects, areas, concepts, notes on disk, level changes). **Done:** `core/`. The full schema of §11 is in place; sessions, messages, reviews and note edits have tables but no code yet.
 2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust. **Done:** `sidecar/`, `core/src/sidecar.rs`, `core/src/tutor/`. Tried in two live sessions from the terminal.
-3. Session screen: placement and deep dive, with the live side panel and the summary.
+3. Session screen: placement and deep dive, with the live side panel and the summary. **Done:** `src-tauri/`, `src/`. A home screen (unfinished sessions, subjects, a new subject starts a placement), a subject screen (areas, level bars, each concept's note, a deep dive per concept), the session screen (streamed markdown with highlighted code, a code input mode, *harder* / *easier* / *just tell me*, pause and resume, *End session*, the live side panel with level changes and note edits as diffs), the editor for proposed maps, and the session note when a session ends. The terminal example is gone.
 4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions.
 5. Home, subject and concept screens.

@@ -24,6 +24,11 @@ pub enum Change {
     ConceptAdded {
         concept: Concept,
     },
+    /// An accepted structure was saved.
+    MapExtended {
+        new_areas: usize,
+        new_concepts: usize,
+    },
     SessionEnded {
         session: Session,
     },

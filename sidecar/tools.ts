@@ -10,7 +10,14 @@ export const TOOL_SERVER = "tutor";
 export type ToolAnswer = { ok: boolean; text: string };
 export type CallRust = (name: string, input: Record<string, unknown>) => Promise<ToolAnswer>;
 
-const TOOL_NAMES = ["get_map", "get_concept", "set_level", "add_concept", "end_session"] as const;
+const TOOL_NAMES = [
+  "get_map",
+  "get_concept",
+  "set_level",
+  "add_concept",
+  "propose_structure",
+  "end_session",
+] as const;
 
 export function tutorTools(callRust: CallRust) {
   const forward =
@@ -22,9 +29,21 @@ export function tutorTools(callRust: CallRust) {
 
   const conceptId = z.number().int().describe("The concept's id, as shown in the map.");
 
+  const proposedConcept = z.object({
+    name: z.string().min(1),
+    scope: z.string().describe("One or two sentences on what the concept covers."),
+    prerequisites: z
+      .array(z.string())
+      .optional()
+      .describe("Names of concepts it builds on: in this proposal, or already on the map."),
+  });
+
   return createSdkMcpServer({
     name: TOOL_SERVER,
     version: "0.1.0",
+    // Always in the prompt, never deferred behind tool search: the tutor must know
+    // these tools exist from its first turn.
+    alwaysLoad: true,
     tools: [
       tool(
         "get_map",
@@ -67,6 +86,18 @@ export function tutorTools(callRust: CallRust) {
             .describe("Ids of concepts this one builds on."),
         },
         forward("add_concept"),
+      ),
+      tool(
+        "propose_structure",
+        "Placement sessions only. Propose areas and concepts for the subject, with the " +
+          "prerequisites between concepts by name. Include what is new; areas and concepts " +
+          "already on the map are matched by name. The learner sees the proposal in an " +
+          "editor; this call returns when they accept it (perhaps edited, and then the map " +
+          "you get back is what counts) or ask for changes.",
+        {
+          areas: z.array(z.object({ name: z.string().min(1), concepts: z.array(proposedConcept) })),
+        },
+        forward("propose_structure"),
       ),
       tool(
         "end_session",

@@ -7,6 +7,7 @@
 //! never lacks its row.
 
 mod levels;
+mod placement;
 mod prerequisites;
 mod sessions;
 mod structure;
@@ -21,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::notes::NotesDir;
 
 pub use levels::LevelChange;
+pub use placement::{AppliedStructure, ProposedArea, ProposedConcept, Structure};
 pub use prerequisites::Prerequisite;
 pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};

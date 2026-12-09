@@ -1,0 +1,189 @@
+//! The desktop app: Tauri commands over the core library and tutor. Session events
+//! are sent to the window as `tutor-event`, tagged with their session's id, so a
+//! session screen opened (or reloaded) at any time can follow along.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use socratic_srl_core::library::{Library, Message, Session, SessionKind, Subject, SubjectMap};
+use socratic_srl_core::sidecar::SidecarCommand;
+use socratic_srl_core::tutor::{
+    ProposalAnswer, SessionView, Tutor, TutorConfig, TutorEvent, TutorEvents,
+};
+
+struct Desktop {
+    library: Arc<Mutex<Library>>,
+    tutor: Tutor,
+}
+
+type Cmd<T> = Result<T, String>;
+
+fn err(error: socratic_srl_core::Error) -> String {
+    error.to_string()
+}
+
+fn lock(library: &Mutex<Library>) -> MutexGuard<'_, Library> {
+    library.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone, Serialize)]
+struct TutorEventPayload {
+    session_id: i64,
+    event: TutorEvent,
+}
+
+/// Sends a session's events to the window until the session's conversation ends.
+fn forward(app: AppHandle, session_id: i64, mut events: TutorEvents) {
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let _ = app.emit("tutor-event", TutorEventPayload { session_id, event });
+        }
+    });
+}
+
+/// An unfinished session, for the home screen.
+#[derive(Serialize)]
+struct UnendedSession {
+    session: Session,
+    subject: String,
+    focus: Vec<String>,
+    running: bool,
+}
+
+#[tauri::command]
+fn list_subjects(d: State<Desktop>) -> Cmd<Vec<Subject>> {
+    lock(&d.library).subjects().map_err(err)
+}
+
+#[tauri::command]
+fn create_subject(d: State<Desktop>, name: String, goal: String) -> Cmd<Subject> {
+    lock(&d.library).create_subject(&name, &goal).map_err(err)
+}
+
+#[tauri::command]
+fn subject_map(d: State<Desktop>, subject_id: i64) -> Cmd<SubjectMap> {
+    lock(&d.library).subject_map(subject_id).map_err(err)
+}
+
+#[tauri::command]
+fn read_note(d: State<Desktop>, path: String) -> Cmd<String> {
+    lock(&d.library).notes().read(&path).map_err(err)
+}
+
+#[tauri::command]
+fn unended_sessions(d: State<Desktop>) -> Cmd<Vec<UnendedSession>> {
+    let library = lock(&d.library);
+    let sessions = library.unended_sessions().map_err(err)?;
+    sessions
+        .into_iter()
+        .map(|session| {
+            let subject = library.subject(session.subject_id)?.name;
+            let focus = session
+                .focus
+                .iter()
+                .map(|&id| library.concept(id).map(|c| c.name))
+                .collect::<Result<_, _>>()?;
+            let running = d.tutor.is_running(session.id);
+            Ok(UnendedSession {
+                session,
+                subject,
+                focus,
+                running,
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn start_session(
+    app: AppHandle,
+    d: State<'_, Desktop>,
+    subject_id: i64,
+    kind: SessionKind,
+    focus: Vec<i64>,
+) -> Cmd<Session> {
+    let (session, events) = d.tutor.start(subject_id, kind, &focus).await.map_err(err)?;
+    forward(app, session.id, events);
+    Ok(session)
+}
+
+#[tauri::command]
+async fn resume_session(app: AppHandle, d: State<'_, Desktop>, session_id: i64) -> Cmd<()> {
+    let events = d.tutor.resume(session_id).await.map_err(err)?;
+    forward(app, session_id, events);
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_message(d: State<'_, Desktop>, session_id: i64, text: String) -> Cmd<Message> {
+    d.tutor.send(session_id, &text).await.map_err(err)
+}
+
+#[tauri::command]
+async fn request_end(d: State<'_, Desktop>, session_id: i64) -> Cmd<Message> {
+    d.tutor.request_end(session_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn stop_session(d: State<'_, Desktop>, session_id: i64) -> Cmd<()> {
+    d.tutor.stop(session_id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn answer_proposal(
+    d: State<'_, Desktop>,
+    session_id: i64,
+    answer: ProposalAnswer,
+) -> Cmd<()> {
+    d.tutor
+        .answer_proposal(session_id, answer)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+fn session_view(d: State<Desktop>, session_id: i64) -> Cmd<SessionView> {
+    d.tutor.view(session_id).map_err(err)
+}
+
+/// `SOCRATIC_SRL_SIDECAR` names the sidecar script; the default is the in-repo
+/// `sidecar/index.ts`, which is what `tauri dev` needs.
+fn sidecar_command() -> SidecarCommand {
+    match std::env::var_os("SOCRATIC_SRL_SIDECAR") {
+        Some(script) => SidecarCommand::node(script),
+        None => SidecarCommand::in_repo(),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data: PathBuf = app.path().app_data_dir()?;
+            let library = Library::open(&data.join("socratic-srl.sqlite"), &data.join("notes"))?;
+            let library = Arc::new(Mutex::new(library));
+            let tutor = Tutor::new(library.clone(), TutorConfig::new(sidecar_command()));
+            app.manage(Desktop { library, tutor });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_subjects,
+            create_subject,
+            subject_map,
+            read_note,
+            unended_sessions,
+            start_session,
+            resume_session,
+            send_message,
+            request_end,
+            stop_session,
+            answer_proposal,
+            session_view,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the app");
+}

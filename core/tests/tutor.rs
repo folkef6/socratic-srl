@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use socratic_srl_core::Level;
-use socratic_srl_core::library::{Library, Role, SessionKind};
+use socratic_srl_core::library::{Library, ProposedConcept, Role, SessionKind};
 use socratic_srl_core::sidecar::SidecarCommand;
-use socratic_srl_core::tutor::{Change, Tutor, TutorConfig, TutorEvent, TutorEvents};
+use socratic_srl_core::tutor::{
+    Change, ProposalAnswer, Tutor, TutorConfig, TutorEvent, TutorEvents,
+};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -232,4 +234,139 @@ async fn an_unresumable_conversation_falls_back_to_the_transcript() {
     // The next resume starts a fresh conversation, given the transcript.
     let mut events = f.tutor.resume(session.id).await.unwrap();
     assert_eq!(turn(&mut events).await, "What is a closure?");
+}
+
+const PROPOSAL: &str = r#"tool:propose_structure:{"areas":[{"name":"JavaScript","concepts":[{"name":"Scope"},{"name":"Closures","prerequisites":["Scope"]}]}]}"#;
+
+#[tokio::test]
+async fn a_proposed_structure_waits_for_the_learner() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::Placement, &[])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+
+    f.tutor.send(session.id, PROPOSAL).await.unwrap();
+    let TutorEvent::Proposal { structure } = next(&mut events).await else {
+        panic!("expected a proposal");
+    };
+    assert_eq!(
+        f.tutor.view(session.id).unwrap().proposal,
+        Some(structure.clone())
+    );
+
+    // Asking for changes saves nothing and tells the tutor.
+    f.tutor
+        .answer_proposal(
+            session.id,
+            ProposalAnswer::Revise {
+                feedback: "Add async".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(turn(&mut events).await.contains("Add async"));
+    assert_eq!(f.tutor.view(session.id).unwrap().proposal, None);
+
+    // An edited proposal is saved, and becomes the session's focus.
+    f.tutor.send(session.id, PROPOSAL).await.unwrap();
+    let TutorEvent::Proposal { mut structure } = next(&mut events).await else {
+        panic!("expected a proposal");
+    };
+    structure.areas[0].concepts.push(ProposedConcept {
+        name: "Promises".into(),
+        scope: String::new(),
+        prerequisites: vec![],
+    });
+    // A broken edit is refused and the proposal keeps waiting.
+    let mut broken = structure.clone();
+    broken.areas[0].concepts[0].prerequisites = vec!["Closures".into()];
+    assert!(
+        f.tutor
+            .answer_proposal(session.id, ProposalAnswer::Accept { structure: broken })
+            .await
+            .is_err()
+    );
+
+    f.tutor
+        .answer_proposal(session.id, ProposalAnswer::Accept { structure })
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut events).await,
+        TutorEvent::Change {
+            change: Change::MapExtended {
+                new_areas: 1,
+                new_concepts: 2
+            }
+        }
+    );
+    let reply = turn(&mut events).await;
+    assert!(
+        reply.contains("The learner edited your structure"),
+        "{reply}"
+    );
+    assert!(reply.contains("Promises"));
+
+    let view = f.tutor.view(session.id).unwrap();
+    let focus: Vec<&str> = view.focus.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(focus, ["Scope", "Closures", "Promises"]);
+}
+
+#[tokio::test]
+async fn only_placement_sessions_propose_structures() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::DeepDive, &[f.closures])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+    f.tutor.send(session.id, PROPOSAL).await.unwrap();
+    assert!(
+        turn(&mut events)
+            .await
+            .starts_with("refused: propose_structure is only for placement")
+    );
+}
+
+#[tokio::test]
+async fn the_view_rebuilds_the_screen_and_end_requests_are_app_messages() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::DeepDive, &[f.closures])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+    let input = format!(
+        r#"{{"concept_id":{},"level":2,"reason":"followed along"}}"#,
+        f.closures
+    );
+    f.tutor
+        .send(session.id, &format!("tool:set_level:{input}"))
+        .await
+        .unwrap();
+    next(&mut events).await;
+    turn(&mut events).await;
+
+    let message = f.tutor.request_end(session.id).await.unwrap();
+    assert!(
+        message
+            .content
+            .starts_with("(App: The learner wants to end the session")
+    );
+    turn(&mut events).await;
+
+    let view = f.tutor.view(session.id).unwrap();
+    assert!(view.running);
+    assert_eq!(view.subject.name, "Frontend");
+    assert_eq!(view.focus[0].level, Level::new(2).unwrap());
+    assert_eq!(view.messages.len(), 5);
+    assert!(
+        matches!(&view.changes[..], [Change::LevelChanged { concept, .. }] if concept == "Closures")
+    );
+    assert_eq!(view.note, None);
 }
