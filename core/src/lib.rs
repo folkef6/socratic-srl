@@ -1,0 +1,21 @@
+//! The core of Socratic SRL: subjects, areas and concepts, their markdown notes, levels,
+//! and (later) scheduling and sessions. Everything here is testable without Tauri.
+//!
+//! State is split between two places, and every piece of information lives in exactly
+//! one of them (design.md §3):
+//! - the **database** holds what the app computes on: structure, levels, schedule, logs;
+//! - the **notes folder** holds prose in markdown, which Claude and the learner read and edit.
+
+pub mod db;
+pub mod error;
+pub mod level;
+pub mod library;
+pub mod notes;
+mod time;
+
+pub use error::{Error, Result};
+pub use level::Level;
+pub use library::{
+    Area, AreaMap, Concept, LevelChange, Library, Prerequisite, Subject, SubjectMap,
+};
+pub use notes::NotesDir;
