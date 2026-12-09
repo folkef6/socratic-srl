@@ -41,7 +41,7 @@ The app is there to support learning in the long run, not to police it. It keeps
 | Daily load | A daily budget of checks (default 3) and new deep dives (default 1) | A conversational review takes 5-15 minutes. Without a budget the backlog becomes impossible. |
 | Transcripts | Kept in full in the database | To read past sessions, to resume an interrupted one, and to check the tutor's judgement afterwards. |
 | Running code | Not in the first version | The SDK can do it (tools plus a working folder), but Claude predicting output is good enough for now. Room is left for it (§12). |
-| Model | Claude Opus 5.5 (`claude-opus-5-5`) for sessions, as a setting | Strict, honest judgement of your answers is the core of the product. Worth the usage. |
+| Model | Claude Opus 5.5 (`claude-opus-5-5`) for sessions at medium effort, both settings | Strict, honest judgement of your answers is the core of the product. Worth the usage. Medium effort keeps replies quick, since most turns are short questions. |
 
 ## 4. Concepts
 
@@ -105,11 +105,11 @@ the order of cleanup and effect correctly when the dependency changed.
 - The chat-room subscription example made cleanup click.
 ```
 
-- **Subject note** - your goal, and Claude's picture of you as a learner in this subject: background, how you like to be taught, recurring patterns.
+- **Subject note** - Claude's picture of you as a learner in this subject: background, how you like to be taught, recurring patterns. Your goal is not in it: it is set in the app and kept in the database.
 - **Area note** - what the area covers, and how its concepts relate.
 - **Session note** - a short summary of the session: what was covered, how it went, what to pick up next time. Created by the app when the session ends (§8.2), from what Claude writes.
 
-The sections are a convention, given to Claude in its instructions, not something the app parses. The app only shows notes as rendered markdown, so the structure can evolve without code changes.
+Every new note starts with its sections as empty headings. A note must never start empty, because Claude's `Edit` tool replaces existing text and can't write into an empty file (found in the first live session). The sections are a convention, given to Claude in its instructions, not something the app parses. The app only shows notes as rendered markdown, so the structure can evolve without code changes.
 
 ### 5.3 What does not go in notes
 
@@ -179,26 +179,31 @@ No same-day learning steps: a concept rated *Again* comes back the next day at t
 
 ### 8.4 Interrupted sessions
 
-Every message is stored in the database as it arrives, so nothing is lost if the app closes. The SDK's session id is stored too. Reopening an unfinished session resumes it with the SDK's `resume`. If that fails, a new SDK session starts with the stored transcript in its context.
+Every message is stored in the database as it arrives, so nothing is lost if the app closes. The SDK's session id is stored too. Reopening an unfinished session resumes it with the SDK's `resume`. If that fails, the stored id is cleared and the learner is told, and the next resume starts a new SDK session with the stored transcript in its system prompt.
+
+Stopping a session (closing its conversation) is not ending it: only the tutor ends a session, with its session note. A stopped session stays unfinished and can be resumed.
 
 ## 9. Claude's tools
 
-**Notes:** the SDK's built-in `Read`, `Glob`, `Grep` and `Edit`, with the working folder set to the subject's notes folder. A `canUseTool` check refuses any path outside it. Claude edits existing notes but does not create or delete files: new concepts and the session note come through the app's tools, so every file has its database row. All other built-in tools (`Bash`, `Write`, web access) are off.
+**Notes:** the SDK's built-in `Read`, `Glob`, `Grep` and `Edit`, with the working folder set to the subject's notes folder. All other built-in tools (`Bash`, `Write`, web access) are off, and none of the learner's own Claude Code setup (settings, CLAUDE.md, MCP servers) is loaded.
+
+A `PreToolUse` hook makes every permission decision (`sidecar/guard.ts`). A hook rather than a permission handler, because the hook runs for every call, while reads inside the working folder never ask for permission. It allows the tutor's own tools, and the note tools only on paths inside the subject's folder, resolved through symlinks so a link can't lead out. `Edit` only works on existing `.md` files: Claude does not create or delete files, since new concepts and the session note come through the app's tools, so every file has its database row. A `PostToolUse` hook reports each successful edit, which is stored in `note_edits`.
 
 **Metadata:** our own tools, defined in the sidecar with the SDK's `tool()` and `createSdkMcpServer()`. Each handler only forwards the call to Rust and returns Rust's answer (§10).
 
 Read:
 
 - `get_map()` - areas, concepts, levels, due dates for the session's subject.
-- `get_concept(concept)` - one concept's level history, reviews and past sessions.
+- `get_concept(concept_id)` - one concept's scope, level and level history, prerequisites and dependents, note path, and past session notes.
 
 Write:
 
-- `set_level(concept, level, reason)`.
-- `rate_review(concept, rating, reason)` - once per concept per session.
-- `add_concept(area, name, scope, prerequisites)` - creates the database row and an empty note.
-- `propose_structure(areas, concepts, prerequisites)` - placement only. Shown to you for editing before it is saved, then creates the notes.
-- `end_session(note)`.
+- `set_level(concept_id, level, reason)`.
+- `add_concept(area_id, name, scope, prerequisite_ids)` - creates the database row and the note.
+- `end_session(note)` - saves the session note and ends the session. The conversation stops after that turn, so the goodbye still arrives.
+- Not built yet: `rate_review(concept, rating, reason)`, once per concept per session, comes with scheduling (§15 step 4); `propose_structure(areas, concepts, prerequisites)`, for placement, shown to you for editing before it is saved, comes with the session screen (step 3).
+
+Concepts and areas are named by id: the map shows `[12] useEffect lifecycle`. A refused call (a concept from another subject, a level of 9, an empty reason) comes back to Claude as a tool error that explains what to do instead.
 
 What Claude changes shows up live in a side panel of the session screen: level changes, ratings, and which notes were edited (with the change). You can correct anything on the spot.
 
@@ -224,9 +229,10 @@ What Claude changes shows up live in a side panel of the session screen: level c
 
 - **Workspace.** A Cargo workspace like Dynamic Anki: `core` (database, notes, scheduler, context building, all testable without Tauri) and `src-tauri` (commands, sidecar process). The frontend in `src/`, the sidecar in `sidecar/`.
 - **Sidecar protocol.** Newline-delimited JSON, like Dynamic Anki's generator, but a session is a conversation, not a single request, and messages flow both ways:
-  - Rust → sidecar: `start_session` (system prompt, model, notes folder, optional resume id), `user_message`, `tool_result` (call id, result or error), `stop_session`.
-  - Sidecar → Rust: `text_delta` (streamed text), `assistant_message` (the finished turn), `tool_call` (name, input, call id), `note_edited` (path), `session_ended`, `error`.
-  A session is one live `query()` whose `prompt` is an async queue the sidecar pushes your messages into. `includePartialMessages` gives the streamed text.
+  - Rust → sidecar: `start` (system prompt, model, effort, notes folder, optional resume id, opening message), `user_message`, `tool_result` (call id, ok, text), `stop`.
+  - Sidecar → Rust: `started` (the SDK's session id), `text_delta` (streamed text), `turn_complete` (the whole reply of a turn, text blocks around tool calls joined), `turn_failed`, `tool_call` (call id, name, input), `note_edited` (path, old and new text), `closed` (optional error).
+  The full protocol is at the top of `sidecar/index.ts`. A session is one live `query()` whose `prompt` is an async queue the sidecar pushes your messages into. `includePartialMessages` gives the streamed text. The tutor speaks first: `start` carries an opening message from the app, marked "(App: ...)", which is not stored in the transcript.
+- **Rust side.** `core/src/sidecar.rs` runs the process and routes each session's messages to its own channel. `core/src/tutor/` builds the system prompt (`context.rs`, with the instructions in `instructions.md`), carries out tool calls (`tools.rs`), and runs each session (`mod.rs`): storing the transcript, applying tool calls, and reporting `TutorEvent`s for the session screen. `core/tests/fake_sidecar.mjs` speaks the protocol without Claude, for tests. `cargo run --example tutor -- <folder>` runs a real session in the terminal.
 - **Rust owns all state.** The sidecar holds no data. It can be restarted at any time, and the session resumed (§8.4).
 - **Database location.** `~/.local/share/<app identifier>/socratic-srl.sqlite`.
 
@@ -281,7 +287,7 @@ note_edits       id, session_id, note_path, diff, created_at    -- what Claude c
 In order, each step usable before the next:
 
 1. Workspace, database, notes folder, and the core types with tests (subjects, areas, concepts, notes on disk, level changes). **Done:** `core/`. The full schema of §11 is in place; sessions, messages, reviews and note edits have tables but no code yet.
-2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust.
+2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust. **Done:** `sidecar/`, `core/src/sidecar.rs`, `core/src/tutor/`. Tried in two live sessions from the terminal.
 3. Session screen: placement and deep dive, with the live side panel and the summary.
 4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions.
 5. Home, subject and concept screens.

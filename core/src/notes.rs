@@ -222,6 +222,22 @@ impl NotesDir {
     pub(crate) fn remove_new_dir(&self, rel: &str) -> io::Result<()> {
         fs::remove_dir_all(self.root.join(rel))
     }
+
+    /// Creates the folder at `rel`, and any above it, if missing.
+    pub(crate) fn ensure_dir(&self, rel: &str) -> Result<()> {
+        let path = self.resolve(rel)?;
+        fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))
+    }
+
+    /// The note path of an absolute path inside the folder, or `None` if it is outside.
+    /// Both are resolved through symlinks first, as the sidecar reports real paths.
+    pub fn relative(&self, absolute: &Path) -> Option<String> {
+        let root = self.root.canonicalize().ok()?;
+        let path = absolute.canonicalize().ok()?;
+        let rel = path.strip_prefix(&root).ok()?;
+        let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+        Some(parts?.join("/")).filter(|rel| !rel.is_empty())
+    }
 }
 
 /// A file name for a name: lowercase letters and digits, words joined by '-'.

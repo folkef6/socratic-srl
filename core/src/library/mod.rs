@@ -8,6 +8,7 @@
 
 mod levels;
 mod prerequisites;
+mod sessions;
 mod structure;
 
 use std::io;
@@ -21,6 +22,7 @@ use crate::notes::NotesDir;
 
 pub use levels::LevelChange;
 pub use prerequisites::Prerequisite;
+pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
 
 pub struct Library {

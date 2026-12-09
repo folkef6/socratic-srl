@@ -61,8 +61,10 @@ CREATE TABLE sessions (
 CREATE TABLE session_focus (
     session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     concept_id  INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,  -- the order the focus was given in
     PRIMARY KEY (session_id, concept_id)
 );
+CREATE INDEX session_focus_by_concept ON session_focus (concept_id);
 
 -- The full transcript of each session.
 CREATE TABLE messages (

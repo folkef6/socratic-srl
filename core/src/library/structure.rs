@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
+use super::sessions::SESSIONS_DIR;
 use super::{Library, Prerequisite, clean_name, prerequisites, with_undo};
 use crate::error::{Error, Result};
 use crate::level::Level;
@@ -16,12 +17,16 @@ const SUBJECT_NOTE: &str = "subject.md";
 const AREA_NOTE: &str = "area.md";
 /// Folder slugs an area can't take in its subject's folder. `sessions` holds the
 /// session notes (design.md §5.1).
-const RESERVED_AREA_SLUGS: &[&str] = &["sessions"];
+const RESERVED_AREA_SLUGS: &[&str] = &[SESSIONS_DIR];
 /// File slugs a concept can't take in its area's folder: `area.md` is the area's note.
 const RESERVED_CONCEPT_SLUGS: &[&str] = &["area"];
 
-/// A new concept note. The sections are the convention the tutor follows (design.md
-/// §5.2). The app never parses them.
+// New notes start with the sections of the convention the tutor follows (design.md
+// §5.2). The app never parses them. A note must never start empty: Claude's Edit tool
+// replaces existing text, so it can't write into an empty file.
+const SUBJECT_NOTE_TEMPLATE: &str =
+    "## Background\n\n## How you like to be taught\n\n## Recurring patterns\n";
+const AREA_NOTE_TEMPLATE: &str = "## What it covers\n\n## How its concepts connect\n";
 const CONCEPT_NOTE_TEMPLATE: &str =
     "## What you understand\n\n## Misconceptions\n\n## Open threads\n\n## What worked\n";
 
@@ -139,7 +144,7 @@ impl Library {
         let (conn, notes) = (&self.conn, &self.notes);
         let id = with_undo(
             || {
-                notes.create_file(&note_path, "")?;
+                notes.create_file(&note_path, SUBJECT_NOTE_TEMPLATE)?;
                 conn.execute(
                     "INSERT INTO subjects (name, goal, note_path, created_at)
                      VALUES (?1, ?2, ?3, ?4)",
@@ -170,7 +175,7 @@ impl Library {
         let (conn, notes) = (&self.conn, &self.notes);
         let id = with_undo(
             || {
-                notes.create_file(&note_path, "")?;
+                notes.create_file(&note_path, AREA_NOTE_TEMPLATE)?;
                 conn.execute(
                     "INSERT INTO areas (subject_id, name, target_level, position, note_path, created_at)
                      VALUES (?1, ?2, ?3,
@@ -636,9 +641,14 @@ mod tests {
         assert_eq!(concept.level, Level::UNAWARE);
         assert_eq!(concept.due_at, None);
 
-        for path in [&subject.note_path, &area.note_path] {
-            assert_eq!(library.notes().read(path).unwrap(), "");
-        }
+        assert_eq!(
+            library.notes().read(&subject.note_path).unwrap(),
+            SUBJECT_NOTE_TEMPLATE
+        );
+        assert_eq!(
+            library.notes().read(&area.note_path).unwrap(),
+            AREA_NOTE_TEMPLATE
+        );
         assert_eq!(
             library.notes().read(&concept.note_path).unwrap(),
             CONCEPT_NOTE_TEMPLATE

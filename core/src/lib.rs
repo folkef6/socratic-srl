@@ -11,7 +11,9 @@ pub mod error;
 pub mod level;
 pub mod library;
 pub mod notes;
+pub mod sidecar;
 mod time;
+pub mod tutor;
 
 pub use error::{Error, Result};
 pub use level::Level;

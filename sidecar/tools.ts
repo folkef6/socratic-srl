@@ -1,0 +1,82 @@
+// The tutor's own tools (design.md §9). Each one only forwards the call to the Rust
+// backend and returns its answer: all state, validation and database writes live there
+// (`core/src/tutor/tools.rs` handles the same names and inputs).
+
+import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+
+export const TOOL_SERVER = "tutor";
+
+export type ToolAnswer = { ok: boolean; text: string };
+export type CallRust = (name: string, input: Record<string, unknown>) => Promise<ToolAnswer>;
+
+const TOOL_NAMES = ["get_map", "get_concept", "set_level", "add_concept", "end_session"] as const;
+
+export function tutorTools(callRust: CallRust) {
+  const forward =
+    (name: (typeof TOOL_NAMES)[number]) =>
+    async (input: Record<string, unknown>) => {
+      const answer = await callRust(name, input);
+      return { content: [{ type: "text" as const, text: answer.text }], isError: !answer.ok };
+    };
+
+  const conceptId = z.number().int().describe("The concept's id, as shown in the map.");
+
+  return createSdkMcpServer({
+    name: TOOL_SERVER,
+    version: "0.1.0",
+    tools: [
+      tool(
+        "get_map",
+        "The subject's map: every area and concept with its id, level and when it is next " +
+          "due, and the prerequisites between concepts.",
+        {},
+        forward("get_map"),
+      ),
+      tool(
+        "get_concept",
+        "What is stored about one concept besides its note: scope, level, level history " +
+          "with reasons, prerequisites and the concepts built on it, the path of its note, " +
+          "and the paths of past session notes about it.",
+        { concept_id: conceptId },
+        forward("get_concept"),
+      ),
+      tool(
+        "set_level",
+        "Change a concept's level (0-5) when the learner's answers show it. Give a " +
+          "one-sentence reason saying what they showed, for example 'Raised to 3: explained " +
+          "cleanup ordering without hints.' The learner sees every change and its reason.",
+        {
+          concept_id: conceptId,
+          level: z.number().int().min(0).max(5),
+          reason: z.string().min(1),
+        },
+        forward("set_level"),
+      ),
+      tool(
+        "add_concept",
+        "Add a concept to an area when the session uncovers one the map lacks. Creates its " +
+          "note. Prefer an existing concept when the idea fits inside it.",
+        {
+          area_id: z.number().int().describe("The area's id, as shown in the map."),
+          name: z.string().min(1),
+          scope: z.string().describe("One or two sentences on what the concept covers."),
+          prerequisite_ids: z
+            .array(z.number().int())
+            .optional()
+            .describe("Ids of concepts this one builds on."),
+        },
+        forward("add_concept"),
+      ),
+      tool(
+        "end_session",
+        "End the session. Before calling it, update the notes of the concepts you worked on. " +
+          "`note` is the session note in markdown: what was covered, how it went, and what to " +
+          "pick up next time. Afterwards, say a short goodbye; the session closes when your " +
+          "turn ends.",
+        { note: z.string().min(1) },
+        forward("end_session"),
+      ),
+    ],
+  });
+}

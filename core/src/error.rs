@@ -21,6 +21,10 @@ pub enum Error {
     #[error("{0}")]
     Invalid(String),
 
+    /// The sidecar process couldn't be started or reached.
+    #[error("sidecar: {0}")]
+    Sidecar(String),
+
     /// A database change failed after its notes folder change was made, and putting
     /// the notes folder back failed too. The two may now disagree.
     #[error("{error}, and undoing the change in the notes folder failed too: {undo}")]
