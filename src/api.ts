@@ -101,6 +101,8 @@ export type SessionView = {
   session: Session;
   subject: Subject;
   focus: Concept[];
+  /** The areas the focus concepts belong to, in the map's order. */
+  areas: Area[];
   messages: Message[];
   changes: Change[];
   note_edits: NoteEdit[];
@@ -108,6 +110,10 @@ export type SessionView = {
   running: boolean;
   proposal: Structure | null;
 };
+
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type Settings = { model: string; effort: Effort };
+export type SettingsView = { settings: Settings; models: { id: string; label: string }[] };
 
 export type UnendedSession = { session: Session; subject: string; focus: string[]; running: boolean };
 
@@ -122,10 +128,11 @@ export const api = {
   resumeSession: (sessionId: number) => invoke<void>("resume_session", { sessionId }),
   sendMessage: (sessionId: number, text: string) => invoke<Message>("send_message", { sessionId, text }),
   requestEnd: (sessionId: number) => invoke<Message>("request_end", { sessionId }),
-  stopSession: (sessionId: number) => invoke<void>("stop_session", { sessionId }),
   answerProposal: (sessionId: number, answer: ProposalAnswer) =>
     invoke<void>("answer_proposal", { sessionId, answer }),
   sessionView: (sessionId: number) => invoke<SessionView>("session_view", { sessionId }),
+  settings: () => invoke<SettingsView>("settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
 };
 
 /** Messages the app sends on the learner's behalf, such as "end the session". */

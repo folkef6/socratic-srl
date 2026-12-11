@@ -181,7 +181,7 @@ No same-day learning steps: a concept rated *Again* comes back the next day at t
 
 Every message is stored in the database as it arrives, so nothing is lost if the app closes. The SDK's session id is stored too. Reopening an unfinished session resumes it with the SDK's `resume`. If that fails, the stored id is cleared and the learner is told, and the next resume starts a new SDK session with the stored transcript in its system prompt.
 
-Stopping a session (closing its conversation) is not ending it: only the tutor ends a session, with its session note. A stopped session stays unfinished and can be resumed.
+Leaving a session is not ending it: only the tutor ends a session, with its session note, when it decides to or when you press *End session*. There is no pause button: leaving the screen or closing the app is pausing. Opening an unfinished session that isn't running continues it straight away. If the conversation breaks off while you are in it, the screen says so and offers *Reconnect*.
 
 ## 9. Claude's tools
 
@@ -256,6 +256,7 @@ level_changes    id, concept_id, session_id (null = by hand), from_level, to_lev
 reviews          id, concept_id, session_id, proposed_rating, rating, reason,
                  stability_before, stability_after, created_at  -- kept for fitting FSRS later
 note_edits       id, session_id, note_path, diff, created_at    -- what Claude changed, for the summary
+settings         key, value                                     -- missing rows mean the default
 ```
 
 ## 12. Screens
@@ -265,7 +266,7 @@ note_edits       id, session_id, note_path, diff, created_at    -- what Claude c
 - **Concept** - the concept note, level and its history with reasons, reviews, past sessions, next check. Start a deep dive.
 - **Session** - the chat (markdown, code blocks with highlighting, a monospace input for code answers), with the live side panel (§9). An *End session* button. Commands from the skill as buttons: *harder*, *easier*, *just tell me*.
 - **Session summary** - shown when a session ends (§8.2). Later reachable from the subject and concept pages, together with the full transcript.
-- **Settings** - daily budget, desired retention, model, notes folder.
+- **Settings** - the model and effort for sessions (built; stored in the `settings` table, read whenever a session starts or continues). Later: daily budget, desired retention, notes folder.
 
 ## 13. Later
 
@@ -291,6 +292,6 @@ In order, each step usable before the next:
 
 1. Workspace, database, notes folder, and the core types with tests (subjects, areas, concepts, notes on disk, level changes). **Done:** `core/`. The full schema of §11 is in place; sessions, messages, reviews and note edits have tables but no code yet.
 2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust. **Done:** `sidecar/`, `core/src/sidecar.rs`, `core/src/tutor/`. Tried in two live sessions from the terminal.
-3. Session screen: placement and deep dive, with the live side panel and the summary. **Done:** `src-tauri/`, `src/`. A home screen (unfinished sessions, subjects, a new subject starts a placement), a subject screen (areas, level bars, each concept's note, a deep dive per concept), the session screen (streamed markdown with highlighted code, a code input mode, *harder* / *easier* / *just tell me*, pause and resume, *End session*, the live side panel with level changes and note edits as diffs), the editor for proposed maps, and the session note when a session ends. The terminal example is gone.
+3. Session screen: placement and deep dive, with the live side panel and the summary. **Done:** `src-tauri/`, `src/`. A home screen (unfinished sessions, subjects, a new subject starts a placement), a subject screen (areas, level bars, each concept's note, a deep dive per concept), the session screen (streamed markdown with highlighted code, a code input mode, *harder* / *easier* / *just tell me*, *End session*, unfinished sessions continuing when opened, the live side panel with the focus concepts grouped by area, level changes and note edits as diffs), the editor for proposed maps, the session note when a session ends, and a settings screen for the model and effort. The terminal example is gone.
 4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions.
 5. Home, subject and concept screens.

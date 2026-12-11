@@ -313,6 +313,9 @@ async fn a_proposed_structure_waits_for_the_learner() {
     let view = f.tutor.view(session.id).unwrap();
     let focus: Vec<&str> = view.focus.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(focus, ["Scope", "Closures", "Promises"]);
+    // Closures was already on the map, in React; the new concepts are in the new area.
+    let areas: Vec<&str> = view.areas.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(areas, ["React", "JavaScript"]);
 }
 
 #[tokio::test]

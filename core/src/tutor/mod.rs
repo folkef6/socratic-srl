@@ -14,31 +14,22 @@ use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
 use crate::library::{
-    Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
+    Area, Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
 };
 use crate::notes::parent;
 use crate::sidecar::{FromSidecar, Sidecar, SidecarCommand, ToSidecar};
 pub use tools::Change;
 
-/// The model for sessions: strict, honest judgement of answers is the core of the app.
-pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
-/// Medium keeps replies quick in conversation; most turns are short questions.
-pub const DEFAULT_EFFORT: &str = "medium";
-
+/// How the tutor reaches Claude. The model and effort come from the library's settings,
+/// read whenever a session starts or resumes.
 #[derive(Debug, Clone)]
 pub struct TutorConfig {
-    pub model: String,
-    pub effort: String,
     pub sidecar: SidecarCommand,
 }
 
 impl TutorConfig {
     pub fn new(sidecar: SidecarCommand) -> TutorConfig {
-        TutorConfig {
-            model: DEFAULT_MODEL.to_owned(),
-            effort: DEFAULT_EFFORT.to_owned(),
-            sidecar,
-        }
+        TutorConfig { sidecar }
     }
 }
 
@@ -104,6 +95,8 @@ pub struct SessionView {
     pub session: Session,
     pub subject: Subject,
     pub focus: Vec<Concept>,
+    /// The areas the focus concepts belong to, in the map's order.
+    pub areas: Vec<Area>,
     pub messages: Vec<Message>,
     /// The level changes made in the session so far.
     pub changes: Vec<Change>,
@@ -285,11 +278,18 @@ impl Tutor {
         let library = lock(&self.library);
         let session = library.session(session_id)?;
         let subject = library.subject(session.subject_id)?;
-        let focus = session
+        let focus: Vec<Concept> = session
             .focus
             .iter()
             .map(|&id| library.concept(id))
             .collect::<Result<_>>()?;
+        let mut areas = Vec::<Area>::new();
+        for concept in &focus {
+            if !areas.iter().any(|area| area.id == concept.area_id) {
+                areas.push(library.area(concept.area_id)?);
+            }
+        }
+        areas.sort_by_key(|area| area.position);
         let changes = library
             .level_changes_in_session(session_id)?
             .into_iter()
@@ -309,6 +309,7 @@ impl Tutor {
             session,
             subject,
             focus,
+            areas,
             changes,
             note,
             running,
@@ -328,6 +329,7 @@ impl Tutor {
         resume: Option<String>,
         opening: &str,
     ) -> Result<TutorEvents> {
+        let settings = lock(&self.library).settings()?;
         let (to_ui, events) = mpsc::unbounded_channel();
         {
             let mut live = lock(&self.live);
@@ -364,8 +366,8 @@ impl Tutor {
 
         let start = ToSidecar::Start {
             session: session.id,
-            model: self.config.model.clone(),
-            effort: self.config.effort.clone(),
+            model: settings.model,
+            effort: settings.effort.as_str().to_owned(),
             system,
             notes_dir,
             resume,

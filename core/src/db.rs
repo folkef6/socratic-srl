@@ -8,7 +8,10 @@ use crate::error::{Error, Result};
 
 /// The schema, one migration per entry. A database's `user_version` is the number of
 /// migrations applied to it. Never edit a migration once it has been used: add one.
-const MIGRATIONS: &[&str] = &[include_str!("schema/001_initial.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema/001_initial.sql"),
+    include_str!("schema/002_settings.sql"),
+];
 
 /// Opens (or creates) the database at `path` and applies any pending migrations.
 pub fn open(path: &Path) -> Result<Connection> {

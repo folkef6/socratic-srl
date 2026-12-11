@@ -19,6 +19,8 @@ import { SidePanel } from "./SidePanel.tsx";
 export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
   const [state, dispatch] = useReducer(reduce, initialState);
   const { view, status } = state;
+  // Opening an unfinished session continues it, once per visit.
+  const continued = useRef(false);
 
   const refresh = useCallback(() => {
     api
@@ -44,6 +46,13 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
         const missed = queued ?? [];
         queued = null;
         missed.forEach(handle);
+        if (!view.session.ended && !view.running && !continued.current) {
+          continued.current = true;
+          api
+            .resumeSession(sessionId)
+            .then(() => dispatch({ type: "resumed" }))
+            .catch((e) => dispatch({ type: "failed", error: errorText(e) }));
+        }
       })
       .catch((e) => dispatch({ type: "failed", error: errorText(e) }));
     return unsubscribe;
@@ -68,8 +77,7 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
       dispatch({ type: "waiting" });
       dispatch({ type: "sent", message: await api.requestEnd(sessionId) });
     });
-  const pause = () => act(() => api.stopSession(sessionId));
-  const resume = () =>
+  const reconnect = () =>
     act(
       () => api.resumeSession(sessionId),
       () => dispatch({ type: "resumed" }),
@@ -99,17 +107,15 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
           ← {view.subject.name}
         </button>
         <h1>{title}</h1>
-        <span className={`status ${status}`}>{status}</span>
         <span className="spacer" />
         {status === "running" && (
-          <>
-            <button onClick={pause} title="Stop for now; resume later where you left off">
-              Pause
-            </button>
-            <button onClick={endSession} disabled={state.tutorTurn || !!state.proposal}>
-              End session
-            </button>
-          </>
+          <button
+            onClick={endSession}
+            disabled={state.tutorTurn || !!state.proposal}
+            title="The tutor brings your notes up to date and writes the session note. Leaving the screen instead keeps the session open to continue later."
+          >
+            End session
+          </button>
         )}
       </header>
 
@@ -124,14 +130,14 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
               </button>
             </p>
           )}
-          {status === "paused" && (
-            <div className="banner paused">
+          {status === "stopped" && (
+            <div className="banner stopped">
               <p>
-                This session is paused.
-                {state.pausedReason && <span className="muted"> {state.pausedReason}</span>}
+                The conversation with the tutor stopped.
+                {state.stoppedReason && <span className="muted"> {state.stoppedReason}</span>}
               </p>
-              <button className="primary" onClick={resume}>
-                Resume
+              <button className="primary" onClick={reconnect}>
+                Reconnect
               </button>
             </div>
           )}
@@ -150,7 +156,12 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
             <ProposalEditor subjectId={view.subject.id} proposal={state.proposal} onAnswer={answer} />
           )}
         </section>
-        <SidePanel focus={state.focus} panel={state.panel} placement={view.session.kind === "placement"} />
+        <SidePanel
+          focus={state.focus}
+          areas={view.areas}
+          panel={state.panel}
+          placement={view.session.kind === "placement"}
+        />
       </div>
     </div>
   );

@@ -8,7 +8,8 @@ export type PanelItem =
   | { key: string; at: number; kind: "change"; change: Change }
   | { key: string; at: number; kind: "edit"; edit: NoteEdit };
 
-export type Status = "running" | "paused" | "ended";
+/** `stopped`: the conversation with Claude broke off; reconnecting continues it. */
+export type Status = "running" | "stopped" | "ended";
 
 export type SessionState = {
   view: SessionView | null;
@@ -22,8 +23,8 @@ export type SessionState = {
   panel: PanelItem[];
   proposal: Structure | null;
   status: Status;
-  /** Why the conversation stopped, if it stopped with an error. */
-  pausedReason: string | null;
+  /** Why the conversation broke off, if it said. */
+  stoppedReason: string | null;
   note: string | null;
   error: string | null;
 };
@@ -48,7 +49,7 @@ export const initialState: SessionState = {
   panel: [],
   proposal: null,
   status: "running",
-  pausedReason: null,
+  stoppedReason: null,
   note: null,
   error: null,
 };
@@ -85,7 +86,7 @@ export function reduce(state: SessionState, action: Action): SessionState {
     case "waiting":
       return { ...state, tutorTurn: true, error: null };
     case "resumed":
-      return { ...state, status: "running", tutorTurn: true, pausedReason: null, error: null };
+      return { ...state, status: "running", tutorTurn: true, stoppedReason: null, error: null };
     case "proposal_answered":
       return { ...state, proposal: null, tutorTurn: true, error: null };
     case "failed":
@@ -127,10 +128,12 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
     case "ended":
       return { ...state, status: "ended", streaming: "", tutorTurn: false, proposal: null };
     case "closed":
+      // The conversation also closes after a session ends; that is no breakdown.
+      if (state.status === "ended") return state;
       return {
         ...state,
-        status: "paused",
-        pausedReason: event.error,
+        status: "stopped",
+        stoppedReason: event.error,
         streaming: "",
         tutorTurn: false,
         proposal: null,
@@ -139,7 +142,7 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
 }
 
 function statusOf(session: Session, running: boolean): Status {
-  return session.ended ? "ended" : running ? "running" : "paused";
+  return session.ended ? "ended" : running ? "running" : "stopped";
 }
 
 function addMessage(messages: Message[], message: Message): Message[] {

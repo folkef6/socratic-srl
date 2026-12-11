@@ -297,6 +297,8 @@ label {
 }
 
 .session-header {
+  /* The same height with or without a button in it. */
+  min-height: 58px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -311,23 +313,6 @@ label {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.status {
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-}
-
-.status.paused {
-  background: var(--warn-bg);
-}
-
-.status.ended {
-  background: var(--border);
 }
 
 .session-body {
@@ -394,14 +379,14 @@ label {
   background: var(--error-bg);
 }
 
-.banner.paused {
+.banner.stopped {
   display: flex;
   align-items: center;
   gap: 12px;
   background: var(--warn-bg);
 }
 
-.banner.paused p {
+.banner.stopped p {
   margin: 0;
   flex: 1;
 }
@@ -472,6 +457,17 @@ textarea.code {
   list-style: none;
   padding: 0;
   margin: 0;
+}
+
+.focus-area h3 {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 10px 0 2px;
+}
+
+.focus-area:first-of-type h3 {
+  margin-top: 0;
 }
 
 .focus li {

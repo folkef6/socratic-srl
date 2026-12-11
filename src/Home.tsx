@@ -19,8 +19,12 @@ export function Home({ go }: { go: Go }) {
 
   return (
     <main className="page narrow">
-      <header className="page-header">
+      <header className="page-header row">
         <h1>Socratic SRL</h1>
+        <span className="spacer" />
+        <button className="link" onClick={() => go({ page: "settings" })}>
+          Settings
+        </button>
       </header>
       {error && <p className="error">{error}</p>}
 

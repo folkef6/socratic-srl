@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use socratic_srl_core::library::{Library, Message, Session, SessionKind, Subject, SubjectMap};
+use socratic_srl_core::library::{
+    Library, MODELS, Message, Session, SessionKind, Settings, Subject, SubjectMap,
+};
 use socratic_srl_core::sidecar::SidecarCommand;
 use socratic_srl_core::tutor::{
     ProposalAnswer, SessionView, Tutor, TutorConfig, TutorEvent, TutorEvents,
@@ -129,11 +131,6 @@ async fn request_end(d: State<'_, Desktop>, session_id: i64) -> Cmd<Message> {
 }
 
 #[tauri::command]
-async fn stop_session(d: State<'_, Desktop>, session_id: i64) -> Cmd<()> {
-    d.tutor.stop(session_id).await.map_err(err)
-}
-
-#[tauri::command]
 async fn answer_proposal(
     d: State<'_, Desktop>,
     session_id: i64,
@@ -143,6 +140,35 @@ async fn answer_proposal(
         .answer_proposal(session_id, answer)
         .await
         .map_err(err)
+}
+
+#[derive(Serialize)]
+struct SettingsView {
+    settings: Settings,
+    /// The models to choose from: `{id, label}`.
+    models: Vec<ModelOption>,
+}
+
+#[derive(Serialize)]
+struct ModelOption {
+    id: &'static str,
+    label: &'static str,
+}
+
+#[tauri::command]
+fn settings(d: State<Desktop>) -> Cmd<SettingsView> {
+    Ok(SettingsView {
+        settings: lock(&d.library).settings().map_err(err)?,
+        models: MODELS
+            .iter()
+            .map(|&(id, label)| ModelOption { id, label })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+fn save_settings(d: State<Desktop>, settings: Settings) -> Cmd<Settings> {
+    lock(&d.library).set_settings(&settings).map_err(err)
 }
 
 #[tauri::command]
@@ -180,7 +206,8 @@ pub fn run() {
             resume_session,
             send_message,
             request_end,
-            stop_session,
+            settings,
+            save_settings,
             answer_proposal,
             session_view,
         ])

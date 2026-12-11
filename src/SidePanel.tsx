@@ -1,9 +1,22 @@
-import { LEVEL_MEANINGS, type Concept, type NoteEdit } from "./api.ts";
+import { LEVEL_MEANINGS, type Area, type Concept, type NoteEdit } from "./api.ts";
 import { LevelBar } from "./LevelBar.tsx";
 import type { PanelItem } from "./sessionState.ts";
 
-/** The focus concepts with their current levels, and what the tutor changed, newest first. */
-export function SidePanel({ focus, panel, placement }: { focus: Concept[]; panel: PanelItem[]; placement: boolean }) {
+/**
+ * The focus concepts with their current levels, grouped by area, and what the tutor
+ * changed, newest first.
+ */
+export function SidePanel({
+  focus,
+  areas,
+  panel,
+  placement,
+}: {
+  focus: Concept[];
+  areas: Area[];
+  panel: PanelItem[];
+  placement: boolean;
+}) {
   return (
     <aside className="side-panel">
       <h2>Focus</h2>
@@ -12,14 +25,19 @@ export function SidePanel({ focus, panel, placement }: { focus: Concept[]; panel
           {placement ? "The concepts appear here once the map is saved." : "No focus concepts."}
         </p>
       ) : (
-        <ul className="focus">
-          {focus.map((concept) => (
-            <li key={concept.id} title={LEVEL_MEANINGS[concept.level]}>
-              <span className="focus-name">{concept.name}</span>
-              <LevelBar level={concept.level} />
-            </li>
-          ))}
-        </ul>
+        groupByArea(focus, areas).map(({ area, concepts }) => (
+          <div key={area?.id ?? "other"} className="focus-area">
+            <h3>{area?.name ?? "Other"}</h3>
+            <ul className="focus">
+              {concepts.map((concept) => (
+                <li key={concept.id} title={LEVEL_MEANINGS[concept.level]}>
+                  <span className="focus-name">{concept.name}</span>
+                  <LevelBar level={concept.level} target={area?.target_level} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
       )}
 
       <h2>In this session</h2>
@@ -86,6 +104,19 @@ function prefixLines(text: string, prefix: string): string {
     .split("\n")
     .map((line) => prefix + line)
     .join("\n") + "\n";
+}
+
+/**
+ * The concepts under their areas, in the areas' order. A concept whose area isn't known
+ * yet (one added a moment ago) goes under "Other" until the session is reloaded.
+ */
+function groupByArea(concepts: Concept[], areas: Area[]): { area: Area | null; concepts: Concept[] }[] {
+  const groups = areas
+    .map((area) => ({ area: area as Area | null, concepts: concepts.filter((c) => c.area_id === area.id) }))
+    .filter((group) => group.concepts.length > 0);
+  const known = new Set(areas.map((a) => a.id));
+  const other = concepts.filter((c) => !known.has(c.area_id));
+  return other.length > 0 ? [...groups, { area: null, concepts: other }] : groups;
 }
 
 function plural(n: number, noun: string): string {

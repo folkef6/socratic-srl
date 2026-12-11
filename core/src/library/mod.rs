@@ -10,6 +10,7 @@ mod levels;
 mod placement;
 mod prerequisites;
 mod sessions;
+mod settings;
 mod structure;
 
 use std::io;
@@ -25,6 +26,7 @@ pub use levels::LevelChange;
 pub use placement::{AppliedStructure, ProposedArea, ProposedConcept, Structure};
 pub use prerequisites::Prerequisite;
 pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
+pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
 
 pub struct Library {
