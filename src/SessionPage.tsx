@@ -3,20 +3,21 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, 
 import {
   api,
   errorText,
+  formatAgo,
   isAppMessage,
   KIND_LABELS,
+  plural,
   type Message,
   type ProposalAnswer,
-  type Rating,
   type TutorEvent,
 } from "./api.ts";
 import type { Go } from "./App.tsx";
 import { subscribe } from "./events.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ProposalEditor } from "./ProposalEditor.tsx";
-import { initialState, reduce } from "./sessionState.ts";
+import { initialState, reduce, type SessionState } from "./sessionState.ts";
 import { SessionSummary } from "./SessionSummary.tsx";
-import { SidePanel } from "./SidePanel.tsx";
+import { Icon, LevelBar } from "./ui.tsx";
 
 export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
   const [state, dispatch] = useReducer(reduce, initialState);
@@ -91,10 +92,6 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
     await api.answerProposal(sessionId, answer);
     dispatch({ type: "proposal_answered" });
   };
-  const changeRating = async (reviewId: number, rating: Rating) => {
-    // Errors go back to the rating's row.
-    dispatch({ type: "rating_changed", rated: await api.overrideRating(reviewId, rating) });
-  };
 
   if (!view) {
     return (
@@ -104,12 +101,6 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
     );
   }
 
-  const topic =
-    view.session.kind === "placement"
-      ? view.subject.name
-      : view.session.kind === "check"
-        ? plural(state.focus.length, "concept")
-        : state.focus.map((c) => c.name).join(", ");
   const canType = status === "running" && !state.tutorTurn && !state.proposal;
   const toSubject = () => go({ page: "subject", subjectId: view.subject.id });
   const summary = status === "ended" && !showTranscript;
@@ -117,15 +108,10 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
   return (
     <div className="session">
       <header className="session-header">
-        <button className="back" onClick={toSubject} title={`Back to ${view.subject.name}`}>
-          <span aria-hidden="true">←</span>
-          <span className="back-label">{view.subject.name}</span>
+        <button className="icon-button" onClick={toSubject} aria-label={`Back to ${view.subject.name}`}>
+          <Icon name="back" />
         </button>
-        <span className={`kind-icon ${view.session.kind}`} aria-hidden="true" />
-        <h1>
-          <span className="session-kind">{KIND_LABELS[view.session.kind]}</span>
-          <span className="session-topic">{topic}</span>
-        </h1>
+        <SessionTitle state={state} />
         <span className="spacer" />
         {status === "ended" && (
           <button className="ghost" onClick={() => setShowTranscript(!showTranscript)}>
@@ -146,15 +132,21 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
       <div className="session-body">
         <section className="chat">
           {summary ? (
-            <SessionSummary
-              panel={state.panel}
-              note={state.note}
-              onChangeRating={changeRating}
-              onBack={toSubject}
-              backLabel={`Back to ${view.subject.name}`}
-            />
+            <div className="transcript">
+              <SessionSummary
+                activity={state.activity}
+                note={state.note}
+                onBack={toSubject}
+                backLabel={`Back to ${view.subject.name}`}
+              />
+            </div>
           ) : (
-            <Transcript messages={state.messages} streaming={state.streaming} thinking={state.tutorTurn} />
+            <Transcript
+              messages={state.messages}
+              streaming={state.streaming}
+              thinking={state.tutorTurn}
+              hint={status === "running" && view.session.kind !== "placement"}
+            />
           )}
           {state.error && (
             <p className="error banner">
@@ -180,18 +172,78 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
             <ProposalEditor subjectId={view.subject.id} proposal={state.proposal} onAnswer={answer} />
           )}
         </section>
-        <SidePanel
-          focus={state.focus}
-          areas={view.areas}
-          panel={state.panel}
-          placement={view.session.kind === "placement"}
-        />
       </div>
     </div>
   );
 }
 
-function Transcript({ messages, streaming, thinking }: { messages: Message[]; streaming: string; thinking: boolean }) {
+/**
+ * What the session is about, and for a check how far it has got: concepts rated out of
+ * those it covers. The tutor interleaves them, so the count says how many, not which.
+ */
+function SessionTitle({ state }: { state: SessionState }) {
+  const { view, focus, activity, status } = state;
+  if (!view) return null;
+  const { kind } = view.session;
+  const rated = new Set(
+    activity.flatMap((item) =>
+      item.kind === "change" && item.change.kind === "rated" ? [item.change.rated.review.concept_id] : [],
+    ),
+  ).size;
+  const n = focus.length;
+  const title =
+    kind === "placement"
+      ? view.subject.name
+      : kind === "deep_dive"
+        ? focus.map((c) => c.name).join(", ")
+        : status === "ended"
+          ? rated === n
+            ? `${plural(n, "concept")} checked`
+            : `${rated} of ${plural(n, "concept")} checked`
+          : `Concept ${Math.min(rated + 1, n)} of ${n}`;
+  const single = kind === "deep_dive" && focus.length === 1 ? focus[0] : null;
+
+  return (
+    <>
+      <div className="session-title">
+        <p className="eyebrow">
+          {KIND_LABELS[kind]}
+          {kind !== "placement" && ` · ${view.subject.name}`}
+        </p>
+        <h1>{title}</h1>
+      </div>
+      {single && (
+        <span className="session-pill">
+          <LevelBar level={single.level} />
+          Level {single.level} of 5 ·{" "}
+          {single.memory ? `last checked ${formatAgo(single.memory.last_review_at)}` : "not checked yet"}
+        </span>
+      )}
+      {kind === "check" && n > 0 && (
+        <span className="session-progress" role="img" aria-label={`${rated} of ${n} concepts checked`}>
+          {focus.map((c, i) => (
+            <span
+              key={c.id}
+              className={i < rated ? "done" : i === rated && status === "running" ? "current" : undefined}
+            />
+          ))}
+        </span>
+      )}
+    </>
+  );
+}
+
+function Transcript({
+  messages,
+  streaming,
+  thinking,
+  hint,
+}: {
+  messages: Message[];
+  streaming: string;
+  thinking: boolean;
+  hint: boolean;
+}) {
   const end = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -210,32 +262,53 @@ function Transcript({ messages, streaming, thinking }: { messages: Message[]; st
         if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
       }}
     >
-      {messages.map((message) =>
-        isAppMessage(message) ? (
-          <p key={message.id} className="app-message">
-            {message.content.includes("end the session") ? "You asked to end the session." : message.content}
-          </p>
+      <div className="transcript-inner">
+        {hint && <p className="app-message">Answer from memory first. Ask for a hint any time.</p>}
+        {messages.map((message) =>
+          isAppMessage(message) ? (
+            <p key={message.id} className="app-message">
+              {message.content.includes("end the session") ? "You asked to end the session." : message.content}
+            </p>
+          ) : (
+            <MessageView key={message.id} role={message.role} text={message.content} />
+          ),
+        )}
+        {streaming ? (
+          <MessageView role="assistant" text={streaming} />
         ) : (
-          <div key={message.id} className={`message ${message.role}`}>
-            <Markdown text={message.content} />
-          </div>
-        ),
-      )}
-      {streaming ? (
-        <div className="message assistant writing">
-          <Markdown text={streaming} />
-        </div>
-      ) : (
-        thinking && (
-          <p className="thinking" aria-label="The tutor is thinking">
-            <span />
-            <span />
-            <span />
-          </p>
-        )
-      )}
+          thinking && (
+            <div className="message assistant">
+              <Avatar role="assistant" />
+              <p className="thinking" aria-label="The tutor is thinking">
+                <span />
+                <span />
+                <span />
+              </p>
+            </div>
+          )
+        )}
+      </div>
       <div ref={end} />
     </div>
+  );
+}
+
+function MessageView({ role, text }: { role: Message["role"]; text: string }) {
+  return (
+    <div className={`message ${role}`}>
+      <Avatar role={role} />
+      <div className="bubble">
+        <Markdown text={text} />
+      </div>
+    </div>
+  );
+}
+
+function Avatar({ role }: { role: Message["role"] }) {
+  return (
+    <span className="avatar" aria-hidden="true">
+      {role === "assistant" ? "T" : "You"}
+    </span>
   );
 }
 
@@ -298,6 +371,3 @@ function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: stri
   );
 }
 
-function plural(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
-}

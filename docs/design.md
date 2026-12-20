@@ -12,7 +12,7 @@ The `socratic-tutor` skill does what is missing: it breaks a subject into sub-sk
 
 This app gives the tutor a memory that lasts, and adds real spaced repetition across days and months, so that what you understood in a session stays understood.
 
-The app is there to support learning in the long run, not to police it. It keeps rules light, makes every change visible, and lets you override anything. Mistakes in levels or ratings are corrected by the next check, not prevented by gates.
+The app is there to support learning in the long run, not to police it. It keeps rules light, makes every change visible, and never locks anything: every suggestion is a nudge. Mistakes in levels or ratings are corrected by the next check, not prevented by gates.
 
 ## 2. Core idea
 
@@ -38,7 +38,7 @@ The app is there to support learning in the long run, not to police it. It keeps
 | Level vs retention | Stored separately per concept | Depth and durability are different. You can be at level 4 on closures and still have it fade in two months. |
 | Level changes | Claude changes levels freely, with a short reason that is logged and shown. No enforced rules. | The spaced checks correct a level set too high. Hard gates would only add friction. "Levels are earned" stays as guidance in the tutor's instructions. |
 | Scheduler | FSRS via the `fsrs` crate, one memory state per concept, desired retention **0.8** by default | 80% fits here: "the chance you would pass a check on this concept today". Lower than for facts because a check costs minutes, not seconds. |
-| Daily load | A daily budget of checks (default 3) and new deep dives (default 1) | A conversational review takes 5-15 minutes. Without a budget the backlog becomes impossible. |
+| Daily load | No cap: everything due is offered, least likely to be recalled first, and the overview shows the week ahead | You decide how much to do each day. Skipping is always fine: a skipped concept stays due and near the top. An earlier version had a budget of checks and deep dives a day; it was dropped. |
 | Transcripts | Kept in full in the database | To read past sessions, to resume an interrupted one, and to check the tutor's judgement afterwards. |
 | Running code | Not in the first version | The SDK can do it (tools plus a working folder), but Claude predicting output is good enough for now. Room is left for it (§12). |
 | Model | Claude Opus 5.5 (`claude-opus-5-5`) for sessions at medium effort, both settings | Strict, honest judgement of your answers is the core of the product. Worth the usage. Medium effort keeps replies quick, since most turns are short questions. |
@@ -128,7 +128,7 @@ They meet in two places:
 
 ## 7. Level changes
 
-Claude changes a level with the `set_level` tool, giving the new level and a one-sentence reason ("Raised to 3: explained cleanup ordering without hints"). Every change is logged with its session and reason, shown live in the session's side panel, and listed on the concept page. You can change any level by hand, which is logged too.
+Claude changes a level with the `set_level` tool, giving the new level and a one-sentence reason ("Raised to 3: explained cleanup ordering without hints"). Every change is logged with its session and reason, and shown in the session summary. Changing a level by hand is for later (§13); the schema already allows it (`level_changes.session_id` is null for one).
 
 The app enforces nothing beyond a valid level and a non-empty reason. The tutor's instructions carry the skill's guidance as advice: levels are earned through answers you gave, not through what you were just told; a cold question is better evidence than one right after teaching; level 5 means you handled an edge case and could explain it to someone else.
 
@@ -140,7 +140,7 @@ Three kinds:
 
 1. **Placement** - for a new subject, or a new area within one. Claude proposes areas and concepts (you edit them), then asks 3-5 diagnostic questions per area, one at a time, easy to hard, and sets starting levels. Teaches nothing.
 2. **Deep dive** - one concept (sometimes two closely related ones). Starts with a cold question about it (and about one open misconception, if any), then teaches with the Socratic loop from the skill.
-3. **Check** - the day's due concepts, interleaved, up to the daily budget. For each: 2-3 questions you haven't seen, from a new angle, without warning which concept is next. No teaching beyond a short correction. A failed check suggests a deep dive on that concept.
+3. **Check** - a subject's due concepts, interleaved. For each: 2-3 questions you haven't seen, from a new angle, without warning which concept is next. No teaching beyond a short correction. A failed check suggests a deep dive on that concept.
 
 ### 8.1 What Claude is given at the start
 
@@ -162,7 +162,7 @@ You end a session with a button, or Claude ends it when its goal is done. Either
 2. rates every focus concept that hasn't had a rating,
 3. calls `end_session` with the session note's text.
 
-The app saves the session note and shows a summary screen: level changes with reasons, ratings (which you can override, as in Dynamic Anki), the notes Claude changed, and when each concept comes back.
+The app saves the session note and shows a summary screen: ratings with their reasons and when each concept comes back, level changes with reasons, how many notes Claude changed, and the session note.
 
 ### 8.3 Review ratings
 
@@ -181,11 +181,11 @@ No same-day learning steps: a concept rated *Again* comes back the next day at t
 
 A concept's memory state follows from its ratings alone. Rating it moves the stored state on by one review; overriding a rating (only the latest of a concept, since later ones were given on the schedule it set) replays the history with the new rating. The `reviews` row keeps the tutor's rating as `proposed_rating` and the one that counts as `rating`.
 
-### 8.5 The daily budget
+### 8.5 The day's work
 
-`Library::today` decides the day's work. Due concepts (due before the end of today's review day) are offered for checks, least likely to be recalled first, up to the checks left in the budget: the budget counts concepts checked today plus those waiting in an unfinished check session. The rest wait. A check session's focus is chosen by the backend from this list (`Tutor::start_check`), not by the screen.
+`Library::today` builds the overview. Every concept due before the end of today's review day is offered for a check, grouped by subject, least likely to be recalled first; nothing caps the number. Concepts already in an unfinished session are left out, since that session covers them. A check session covers everything due in its subject, chosen by the backend from this list (`Tutor::start_check`), not by the screen. The overview also lists what falls due on each of the next seven review days, and a streak: review days in a row with a session.
 
-Each subject also gets one suggested deep dive: a concept whose latest check failed, or else the first concept below its area's target whose prerequisites are at level 3 or above, in map order. Concepts in an unfinished session or deep-dived today are skipped. The deep-dive budget only changes what Home says; a deep dive can always be started from a subject's page.
+Each subject also gets one suggested deep dive: a concept whose latest check failed, or else the first concept below its area's target whose prerequisites are at level 3 or above, in map order. Concepts in an unfinished session or deep-dived today are skipped. A deep dive into any concept can always be started from its subject's page.
 
 ### 8.4 Interrupted sessions
 
@@ -217,7 +217,7 @@ Write:
 
 Concepts and areas are named by id: the map shows `[12] useEffect lifecycle`. A refused call (a concept from another subject, a level of 9, an empty reason) comes back to Claude as a tool error that explains what to do instead.
 
-What Claude changes shows up live in a side panel of the session screen: level changes, ratings, and which notes were edited (with the change). You can correct anything on the spot.
+What Claude changes (level changes, ratings, note edits) is stored as it happens and shown in the session summary. During a check, the session header counts the concepts rated so far. The first version keeps the session screen to the conversation: an earlier live side panel was dropped, together with correcting the tutor during a session.
 
 ## 10. Architecture
 
@@ -274,12 +274,16 @@ settings         key, value                                     -- missing rows 
 
 ## 12. Screens
 
-- **Home** - today: due checks (within the budget), a suggested deep dive, unfinished sessions. Subjects with overall progress.
-- **Subject** - areas with each concept's level bar, retention and due date, as in the skill's map but richer. A prerequisite graph view. The subject note. Start a placement for a new area. Edit the structure.
-- **Concept** - the concept note, level and its history with reasons, reviews, past sessions, next check. Start a deep dive.
-- **Session** - the chat (markdown, code blocks with highlighting, a monospace input for code answers), with the live side panel (§9). An *End session* button. Commands from the skill as buttons: *harder*, *easier*, *just tell me*.
-- **Session summary** - shown when a session ends (§8.2). Later reachable from the subject and concept pages, together with the full transcript.
-- **Settings** - the model and effort for sessions, the desired retention, and the daily budget of checks and deep dives (built; stored in the `settings` table, read whenever a session starts or continues, or a rating is given). Later: notes folder.
+The look follows a design made on a canvas (December 2026): a sidebar with the subjects, cool grey surfaces, one indigo accent, amber for what is due today, Space Grotesk headings over Inter text, in light and dark.
+
+- **Sidebar** - on every screen but a session: *New subject*, the overview with the number due, each subject with a progress ring and when its next check is, *How it works* and *Settings*.
+- **Overview** - a greeting with the date and streak; unfinished sessions to continue; *Due today*, one row per subject with its due concepts and a *Check* button; *This week*, the next seven review days with what falls due on each; *All subjects*, a table of each concept's level, the average, and the next check.
+- **Subject** - when it was started, its sessions and the last one; *Check N due concepts*, *Learn next* (the suggested deep dive) and *Extend the map*. The map: areas as headings with how many concepts reach the target, each concept's level bar and next check. A concept row opens to its scope, prerequisites, recall, note, and a deep dive button. Then the subject's sessions, newest first, each with what came of it. Later: a prerequisite graph view, the subject note, editing the structure.
+- **Concept** - later, if the opened row on the subject page turns out not to be enough: the level history with reasons, reviews, past sessions.
+- **Session** - the chat with avatars (markdown, code blocks with highlighting, a monospace input for code answers). The header names the session; a check counts its concepts rated ("Concept 2 of 3") and a deep dive shows the concept's level and when it was last checked. An *End session* button. Commands from the skill as buttons: *harder*, *easier*, *just tell me*.
+- **Session summary** - shown when a session ends (§8.2), and when an ended session is opened from the subject page, with the full transcript a click away.
+- **How it works** - the forgetting curve, the levels, the ratings, and that every suggestion is a nudge.
+- **Settings** - the model and effort for sessions, and the desired retention (stored in the `settings` table, read whenever a session starts or continues, or a rating is given). Later: notes folder.
 
 ## 13. Later
 
@@ -289,6 +293,7 @@ settings         key, value                                     -- missing rows 
 - Credit to prerequisites from checks of the concepts built on them.
 - Exporting facts from sessions as a Dynamic Anki deck file.
 - Fitting FSRS parameters to your own reviews.
+- Correcting the tutor by hand: changing a rating (replaying the concept's ratings with the new one, so its schedule is as if it had been rated that way; `reviews.proposed_rating` keeps the tutor's) and changing a level.
 
 ## 14. Open questions
 
@@ -306,5 +311,5 @@ In order, each step usable before the next:
 1. Workspace, database, notes folder, and the core types with tests (subjects, areas, concepts, notes on disk, level changes). **Done:** `core/`. The full schema of §11 is in place; sessions, messages, reviews and note edits have tables but no code yet.
 2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust. **Done:** `sidecar/`, `core/src/sidecar.rs`, `core/src/tutor/`. Tried in two live sessions from the terminal.
 3. Session screen: placement and deep dive, with the live side panel and the summary. **Done:** `src-tauri/`, `src/`. A home screen (unfinished sessions, subjects, a new subject starts a placement), a subject screen (areas, level bars, each concept's note, a deep dive per concept), the session screen (streamed markdown with highlighted code, a code input mode, *harder* / *easier* / *just tell me*, *End session*, unfinished sessions continuing when opened, the live side panel with the focus concepts grouped by area, level changes and note edits as diffs), the editor for proposed maps, the session note when a session ends, and a settings screen for the model and effort. The terminal example is gone.
-4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions. **Done:** `core/src/schedule.rs`, `core/src/library/reviews.rs`, `core/src/library/today.rs`, the `rate_review` tool. Home is now *Today*: the day's checks within the budget, a suggested deep dive per subject, unfinished sessions, and each subject's progress. The subject screen shows each concept's recall and next check and starts a check of what is due; the session summary lists ratings, which you can change, level changes and the session note; settings hold the desired retention and the budget. The interface was restyled at the same time: one set of design tokens for light and dark, the Inter font bundled with the app. Not yet tried in a live session.
-5. Home, subject and concept screens.
+4. Scheduling: FSRS per concept, ratings, check sessions. **Done:** `core/src/schedule.rs`, `core/src/library/reviews.rs`, `core/src/library/today.rs`, the `rate_review` tool. Not yet tried in a live session.
+5. Overview, subject and session screens to the canvas design (§12). **Done:** `src/`, `core/src/library/today.rs` (the week and the streak), `core/src/library/history.rs` (a subject's sessions). The daily budget, the live side panel and changing ratings were dropped along the way (§3, §9, §13). The concept screen waits until the subject page's opened rows prove too little.

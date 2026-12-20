@@ -1,8 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { api, errorText, percent, type Effort, type Settings, type SettingsView } from "./api.ts";
-import type { Go } from "./App.tsx";
-import { Shell } from "./ui.tsx";
 
 const EFFORTS: { value: Effort; label: string }[] = [
   { value: "low", label: "Low - fastest replies" },
@@ -12,7 +10,7 @@ const EFFORTS: { value: Effort; label: string }[] = [
   { value: "max", label: "Max - slowest" },
 ];
 
-export function SettingsPage({ go }: { go: Go }) {
+export function SettingsPage() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [saved, setSaved] = useState(false);
@@ -44,15 +42,14 @@ export function SettingsPage({ go }: { go: Go }) {
     setSettings((s) => (s ? { ...s, ...patch } : s));
     setSaved(false);
   };
-  /** A whole number from a number input, or the old value while the field is being edited. */
-  const count = (value: string, old: number) => (value === "" || Number.isNaN(Number(value)) ? old : Math.floor(Number(value)));
 
   return (
-    <Shell go={go} active="settings">
-      <main className="page narrow">
-        <header className="page-head">
+    <div className="page narrow">
+      <header className="page-head">
+        <div className="page-title">
           <h1>Settings</h1>
-        </header>
+        </div>
+      </header>
         {error && <p className="error banner">{error}</p>}
         {view && settings && (
           <form className="stack" onSubmit={save}>
@@ -106,31 +103,9 @@ export function SettingsPage({ go }: { go: Go }) {
                   The chance of passing a check the schedule aims for. Higher means more frequent checks.
                 </span>
               </label>
-              <div className="field-pair">
-                <label>
-                  Checks a day
-                  <input
-                    type="number"
-                    min={0}
-                    max={view.max_per_day}
-                    value={settings.checks_per_day}
-                    onChange={(e) => change({ checks_per_day: count(e.target.value, settings.checks_per_day) })}
-                  />
-                </label>
-                <label>
-                  Deep dives a day
-                  <input
-                    type="number"
-                    min={0}
-                    max={view.max_per_day}
-                    value={settings.deep_dives_per_day}
-                    onChange={(e) => change({ deep_dives_per_day: count(e.target.value, settings.deep_dives_per_day) })}
-                  />
-                </label>
-              </div>
               <p className="muted small">
-                A check of one concept takes 5-15 minutes. Concepts due beyond the budget wait for a later day. Changes
-                to the schedule apply to ratings given from now on.
+                Everything due is offered each day, with no cap: skip what you don't have time for. Changes to the
+                retention apply to ratings given from now on.
               </p>
             </fieldset>
 
@@ -140,7 +115,6 @@ export function SettingsPage({ go }: { go: Go }) {
             </div>
           </form>
         )}
-      </main>
-    </Shell>
+    </div>
   );
 }

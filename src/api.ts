@@ -86,7 +86,7 @@ export type Review = {
   session_id: number | null;
   /** The tutor's rating. */
   proposed_rating: Rating;
-  /** The rating that counts: the tutor's, unless the learner changed it. */
+  /** The rating that counts; the same as the tutor's until ratings can be changed. */
   rating: Rating;
   reason: string;
   stability_before: number | null;
@@ -126,8 +126,6 @@ export type SessionView = {
   session: Session;
   subject: Subject;
   focus: Concept[];
-  /** The areas the focus concepts belong to, in the map's order. */
-  areas: Area[];
   messages: Message[];
   /** Level changes and ratings, in order. */
   changes: Change[];
@@ -138,18 +136,11 @@ export type SessionView = {
 };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-export type Settings = {
-  model: string;
-  effort: Effort;
-  desired_retention: number;
-  checks_per_day: number;
-  deep_dives_per_day: number;
-};
+export type Settings = { model: string; effort: Effort; desired_retention: number };
 export type SettingsView = {
   settings: Settings;
   models: { id: string; label: string }[];
   retention_range: [number, number];
-  max_per_day: number;
 };
 
 export type SubjectChecks = { subject: Subject; concepts: Concept[] };
@@ -160,17 +151,34 @@ export type SubjectProgress = {
   at_target: number;
   /** How far the levels are towards their targets, 0 to 1. */
   progress: number;
+  /** Every concept's level, in map order. */
+  levels: number[];
+  /** Concepts due for a check today. */
   due: number;
+  /** When the next check falls due; in the past when something is overdue. */
+  next_due_at: number | null;
+  sessions: number;
+  last_session_at: number | null;
 };
+export type DueConcept = { subject_id: number; subject: string; concept_id: number; concept: string };
+export type DueDay = { starts_at: number; concepts: DueConcept[] };
 export type Today = {
+  /** Everything due for a check, by subject, weakest first. */
   checks: SubjectChecks[];
-  checks_per_day: number;
-  checks_used: number;
-  over_budget: number;
-  deep_dives_per_day: number;
-  deep_dives_started: number;
   suggestions: Suggestion[];
   subjects: SubjectProgress[];
+  /** The next seven review days, today first. Today's includes what is overdue. */
+  week: DueDay[];
+  /** Review days in a row with a session. */
+  streak: number;
+};
+
+export type SessionRecord = {
+  session: Session;
+  focus: string[];
+  /** Concepts rated in the session, and how many were recalled (rated above Again). */
+  rated: number;
+  recalled: number;
 };
 
 export type UnendedSession = { session: Session; subject: string; focus: string[]; running: boolean };
@@ -185,7 +193,7 @@ export const api = {
     invoke<Session>("start_session", { subjectId, kind, focus }),
   startCheck: (subjectId: number) => invoke<Session>("start_check", { subjectId }),
   today: () => invoke<Today>("today"),
-  overrideRating: (reviewId: number, rating: Rating) => invoke<Rated>("override_rating", { reviewId, rating }),
+  sessionHistory: (subjectId: number) => invoke<SessionRecord[]>("session_history", { subjectId }),
   resumeSession: (sessionId: number) => invoke<void>("resume_session", { sessionId }),
   sendMessage: (sessionId: number, text: string) => invoke<Message>("send_message", { sessionId, text }),
   requestEnd: (sessionId: number) => invoke<Message>("request_end", { sessionId }),
@@ -214,6 +222,7 @@ export const RATINGS: { value: Rating; label: string; meaning: string }[] = [
 
 export const ratingLabel = (rating: Rating) => RATINGS.find((r) => r.value === rating)?.label ?? rating;
 
+/** What each level means, as the tutor uses it (core/src/level.rs). */
 export const LEVEL_MEANINGS = [
   "unaware",
   "heard of it",
@@ -227,21 +236,43 @@ export function errorText(error: unknown): string {
   return typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
 }
 
-export function formatDate(ms: number): string {
-  return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+/** Review days start at 04:00, so a session after midnight counts as the evening's (core/src/schedule.rs). */
+const ROLLOVER_HOURS = 4;
+
+/** The review day a moment falls on, as a day number. */
+function reviewDay(ms: number): number {
+  const d = new Date(ms - ROLLOVER_HOURS * 3_600_000);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
 }
 
-/** A due date as people say it: "today", "tomorrow", "in 5 days", "Mar 3". Review days start at 04:00. */
+/** Review days from now to a moment: negative for the past. */
+export const daysFromToday = (ms: number, now = Date.now()) => reviewDay(ms) - reviewDay(now);
+
+/** A due date as people say it: "today", "tomorrow", "in 5 days", "Mar 3". Overdue is "today". */
 export function formatDue(ms: number, now = Date.now()): string {
-  const day = (t: number) => {
-    const d = new Date(t - 4 * 3_600_000);
-    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
-  };
-  const days = day(ms) - day(now);
+  const days = daysFromToday(ms, now);
   if (days <= 0) return "today";
   if (days === 1) return "tomorrow";
   if (days < 14) return `in ${days} days`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return shortDate(ms);
 }
+
+/** A past moment as people say it: "today", "yesterday", "9 days ago", "Mar 3". */
+export function formatAgo(ms: number, now = Date.now()): string {
+  const days = -daysFromToday(ms, now);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 30) return `${days} days ago`;
+  return shortDate(ms);
+}
+
+export const shortDate = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+export function greeting(now = new Date()): string {
+  const hour = now.getHours();
+  return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+}
+
+export const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 export const percent = (fraction: number) => `${Math.round(fraction * 100)}%`;

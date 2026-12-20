@@ -2,5 +2,5 @@
 -- explains a refusal; the index is a backstop. Ratings outside a session aren't limited.
 CREATE UNIQUE INDEX reviews_once_per_session ON reviews (concept_id, session_id)
     WHERE session_id IS NOT NULL;
--- For counting the day's checks against the daily budget.
+-- For reading ratings in the order they were given.
 CREATE INDEX reviews_by_time ON reviews (created_at);

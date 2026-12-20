@@ -6,6 +6,7 @@
 //! the notes change is undone, so a row never points at a missing note and a note
 //! never lacks its row.
 
+mod history;
 mod levels;
 mod placement;
 mod prerequisites;
@@ -24,14 +25,17 @@ use crate::db;
 use crate::error::{Error, Result};
 use crate::notes::NotesDir;
 
+pub use history::SessionRecord;
 pub use levels::LevelChange;
 pub use placement::{AppliedStructure, ProposedArea, ProposedConcept, Structure};
 pub use prerequisites::Prerequisite;
 pub use reviews::{Rated, Review};
 pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
-pub use settings::{DEFAULT_MODEL, Effort, MAX_PER_DAY, MODELS, Settings};
+pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
-pub use today::{SubjectChecks, SubjectProgress, Suggestion, SuggestionReason, Today};
+pub use today::{
+    DueConcept, DueDay, SubjectChecks, SubjectProgress, Suggestion, SuggestionReason, Today, WEEK,
+};
 
 pub struct Library {
     conn: Connection,

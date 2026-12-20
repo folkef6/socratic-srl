@@ -3,31 +3,33 @@ import { useEffect, useState } from "react";
 import {
   api,
   errorText,
-  formatDue,
+  formatAgo,
+  KIND_LABELS,
   LEVEL_MEANINGS,
-  percent,
+  plural,
+  shortDate,
   type Concept,
   type Session,
+  type SessionRecord,
   type SubjectMap,
   type Today,
 } from "./api.ts";
 import type { Go } from "./App.tsx";
-import { LevelBar } from "./LevelBar.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { Empty, ProgressBar, Recall, Shell } from "./ui.tsx";
+import { Card, Empty, Icon, LevelBar, NextCheck, recallText } from "./ui.tsx";
 
-export function SubjectPage({ subjectId, go }: { subjectId: number; go: Go }) {
+export function SubjectPage({ subjectId, today, go }: { subjectId: number; today: Today | null; go: Go }) {
   const [map, setMap] = useState<SubjectMap | null>(null);
-  const [today, setToday] = useState<Today | null>(null);
+  const [history, setHistory] = useState<SessionRecord[]>([]);
   const [open, setOpen] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.subjectMap(subjectId), api.today()])
-      .then(([map, today]) => {
+    Promise.all([api.subjectMap(subjectId), api.sessionHistory(subjectId)])
+      .then(([map, history]) => {
         setMap(map);
-        setToday(today);
+        setHistory(history);
       })
       .catch((e) => setError(errorText(e)));
   }, [subjectId]);
@@ -44,136 +46,172 @@ export function SubjectPage({ subjectId, go }: { subjectId: number; go: Go }) {
     }
   }
   const startPlacement = () => start(() => api.startSession(subjectId, "placement", []));
-
-  const crumbs = (
-    <nav className="crumbs">
-      <button className="link" onClick={() => go({ page: "home" })}>
-        Today
-      </button>
-      <span aria-hidden="true">/</span>
-    </nav>
-  );
+  const startDeepDive = (concept: Concept) => start(() => api.startSession(subjectId, "deep_dive", [concept.id]));
 
   if (!map) {
-    return (
-      <Shell go={go}>
-        <main className="page">
-          {crumbs}
-          {error ? <p className="error banner">{error}</p> : <p className="muted">Loading…</p>}
-        </main>
-      </Shell>
-    );
+    return <div className="page">{error && <p className="error banner">{error}</p>}</div>;
   }
 
   const concepts = map.areas.flatMap((a) => a.concepts);
   const names = new Map(concepts.map((c) => [c.id, c.name]));
   const prerequisitesOf = (concept: Concept) =>
     map.prerequisites.filter((p) => p.child_id === concept.id).map((p) => names.get(p.parent_id) ?? "?");
-  const progress = today?.subjects.find((s) => s.subject.id === subjectId);
-  const checkable = today?.checks.find((c) => c.subject.id === subjectId)?.concepts.length ?? 0;
+  const due = today?.checks.find((c) => c.subject.id === subjectId)?.concepts.length ?? 0;
+  const suggestion = today?.suggestions.find((s) => s.subject.id === subjectId);
+  const lastSession = history[0]?.session.started_at;
 
   return (
-    <Shell go={go}>
-      <main className="page">
-        {crumbs}
-        <header className="page-head split">
-          <div>
-            <h1>{map.subject.name}</h1>
-            {map.subject.goal && <p className="muted">{map.subject.goal}</p>}
+    <div className="page">
+      <header className="page-head">
+        <div className="page-title">
+          <p className="eyebrow">
+            Started {shortDate(map.subject.created_at)} · {plural(history.length, "session")}
+            {lastSession !== undefined && ` · last session ${formatAgo(lastSession)}`}
+          </p>
+          <h1>{map.subject.name}</h1>
+          {map.subject.goal && <p className="page-lead">{map.subject.goal}</p>}
+        </div>
+        {map.areas.length > 0 && (
+          <div className="actions">
+            {due > 0 && (
+              <button className="primary" disabled={starting} onClick={() => start(() => api.startCheck(subjectId))}>
+                Check {plural(due, "due concept")}
+              </button>
+            )}
+            {suggestion && (
+              <button
+                className={due > 0 ? undefined : "primary"}
+                disabled={starting}
+                title={
+                  suggestion.why === "failed_check"
+                    ? "Its latest check didn't go well"
+                    : "The next concept below its target, with what it builds on in place"
+                }
+                onClick={() => startDeepDive(suggestion.concept)}
+              >
+                Learn next: {suggestion.concept.name}
+              </button>
+            )}
+            <button className="ghost" disabled={starting} onClick={startPlacement}>
+              Extend the map
+            </button>
           </div>
-          {progress && progress.concepts > 0 && (
-            <div className="head-progress">
-              <span className="muted small">
-                {progress.at_target} of {progress.concepts} at target
-              </span>
-              <ProgressBar value={progress.progress} />
-              <span className="head-progress-value">{percent(progress.progress)}</span>
-            </div>
-          )}
-        </header>
-        {error && <p className="error banner">{error}</p>}
+        )}
+      </header>
+      {error && <p className="error banner">{error}</p>}
 
-        {map.areas.length === 0 ? (
+      {map.areas.length === 0 ? (
+        <Card>
           <Empty>
             <p>No map yet. A placement session maps out the subject with you and finds your starting level.</p>
             <button className="primary" disabled={starting} onClick={startPlacement}>
               Start placement
             </button>
           </Empty>
-        ) : (
-          <>
-            <div className="toolbar">
-              {checkable > 0 ? (
-                <button className="primary" disabled={starting} onClick={() => start(() => api.startCheck(subjectId))}>
-                  Check {checkable === 1 ? "1 due concept" : `${checkable} due concepts`}
-                </button>
-              ) : (
-                <span className="muted small">
-                  {progress && progress.due > 0
-                    ? `${progress.due} due, but today's check budget is used up.`
-                    : "Nothing here is due for a check today."}
+        </Card>
+      ) : (
+        <Card title="Map" aside={LEVEL_MEANINGS.map((m, i) => `${i} ${m}`).join(" · ")}>
+          <div className="map-head" aria-hidden="true">
+            <span>Concept</span>
+            <span>Level</span>
+            <span>Next check</span>
+          </div>
+          {map.areas.map((area) => (
+            <section key={area.id} className="map-area" aria-label={area.name}>
+              <h3 className="map-area-head">
+                {area.name}
+                <span className="map-area-target">
+                  {area.concepts.filter((c) => c.level >= area.target_level).length} of {area.concepts.length} at the
+                  target, level {area.target_level}
                 </span>
-              )}
-              <span className="spacer" />
-              <button className="ghost" disabled={starting} onClick={startPlacement}>
-                Extend the map
-              </button>
-            </div>
-
-            {map.areas.map((area) => (
-              <section key={area.id} className="area card">
-                <header className="area-head">
-                  <h2>{area.name}</h2>
-                  <span className="muted small">
-                    {area.concepts.filter((c) => c.level >= area.target_level).length} of {area.concepts.length} at
-                    target level {area.target_level}
-                  </span>
-                </header>
-                {area.concepts.length === 0 ? (
-                  <p className="muted small area-empty">No concepts yet.</p>
-                ) : (
-                  <ul className="concepts">
-                    {area.concepts.map((concept) => (
-                      <li key={concept.id} className={open === concept.id ? "open" : undefined}>
-                        <div className="concept-row">
-                          <button
-                            className="concept-name"
-                            aria-expanded={open === concept.id}
-                            onClick={() => setOpen(open === concept.id ? null : concept.id)}
-                          >
-                            <span className="chevron" aria-hidden="true" />
+              </h3>
+              {area.concepts.length === 0 ? (
+                <p className="muted small map-empty">No concepts yet.</p>
+              ) : (
+                <ul className="map-concepts">
+                  {area.concepts.map((concept) => {
+                    const expanded = open === concept.id;
+                    return (
+                      <li key={concept.id} className={expanded ? "open" : undefined}>
+                        <button
+                          className="map-row"
+                          aria-expanded={expanded}
+                          onClick={() => setOpen(expanded ? null : concept.id)}
+                        >
+                          <span className="map-name">
+                            <Icon name="chevron" />
                             {concept.name}
-                          </button>
-                          <span className="concept-level">
-                            <LevelBar level={concept.level} target={area.target_level} />
-                            <span className="muted small">{LEVEL_MEANINGS[concept.level]}</span>
                           </span>
-                          <Recall concept={concept} />
-                          <button
-                            className="ghost sm"
+                          <LevelBar level={concept.level} target={area.target_level} />
+                          <NextCheck concept={concept} />
+                        </button>
+                        {expanded && (
+                          <ConceptDetails
+                            concept={concept}
+                            prerequisites={prerequisitesOf(concept)}
                             disabled={starting}
-                            onClick={() => start(() => api.startSession(subjectId, "deep_dive", [concept.id]))}
-                          >
-                            Deep dive
-                          </button>
-                        </div>
-                        {open === concept.id && (
-                          <ConceptDetails concept={concept} prerequisites={prerequisitesOf(concept)} />
+                            onDeepDive={() => startDeepDive(concept)}
+                          />
                         )}
                       </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ))}
+          <p className="card-foot">
+            Suggestions are nudges, never locks: start a deep dive or skip a check whenever you like.{" "}
+            <button className="link" onClick={() => go({ page: "guide" })}>
+              How the schedule works
+            </button>
+          </p>
+        </Card>
+      )}
+
+      {history.length > 0 && (
+        <Card title="Sessions">
+          <ul className="history">
+            {history.map((record) => (
+              <li key={record.session.id}>
+                <button className="history-item" onClick={() => go({ page: "session", sessionId: record.session.id })}>
+                  <span className="history-date">{shortDate(record.session.started_at)}</span>
+                  <span className="history-kind">{KIND_LABELS[record.session.kind]}</span>
+                  <span className="history-outcome">{outcome(record)}</span>
+                </button>
+              </li>
             ))}
-          </>
-        )}
-      </main>
-    </Shell>
+          </ul>
+        </Card>
+      )}
+    </div>
   );
 }
 
-function ConceptDetails({ concept, prerequisites }: { concept: Concept; prerequisites: string[] }) {
+/** What came of a session, in a few words. */
+function outcome({ session, focus, rated, recalled }: SessionRecord): string {
+  if (!session.ended) return "In progress";
+  switch (session.kind) {
+    case "check":
+      return rated > 0 ? `${recalled} of ${rated} recalled` : plural(focus.length, "concept");
+    case "deep_dive":
+      return focus.join(", ");
+    case "placement":
+      return focus.length > 0 ? `Placed ${plural(focus.length, "concept")}` : "Mapped the subject";
+  }
+}
+
+function ConceptDetails({
+  concept,
+  prerequisites,
+  disabled,
+  onDeepDive,
+}: {
+  concept: Concept;
+  prerequisites: string[];
+  disabled: boolean;
+  onDeepDive: () => void;
+}) {
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => {
     api
@@ -182,18 +220,21 @@ function ConceptDetails({ concept, prerequisites }: { concept: Concept; prerequi
       .catch((e) => setNote(`*${errorText(e)}*`));
   }, [concept.note_path]);
 
+  const recall = recallText(concept);
   return (
     <div className="concept-details">
       {concept.scope && <p className="scope">{concept.scope}</p>}
       <p className="muted small">
-        {prerequisites.length > 0 && <>Builds on {prerequisites.join(", ")}. </>}
-        {concept.due_at !== null ? (
-          <>Next check {formatDue(concept.due_at)}.</>
-        ) : (
-          <>Scheduled for checks once it reaches level 2 and is rated.</>
-        )}
+        Level {concept.level}: {LEVEL_MEANINGS[concept.level]}.
+        {prerequisites.length > 0 && <> Builds on {prerequisites.join(", ")}.</>}
+        {recall ? <> {recall}.</> : <> Checks start once it reaches level 2 and the tutor rates it.</>}
       </p>
-      {note === null ? <p className="muted">Loading the note…</p> : <Markdown text={note} />}
+      {note === null ? <p className="muted small">Loading the note…</p> : <Markdown text={note} />}
+      <div>
+        <button disabled={disabled} onClick={onDeepDive}>
+          Deep dive into {concept.name}
+        </button>
+      </div>
     </div>
   );
 }

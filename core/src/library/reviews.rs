@@ -1,14 +1,12 @@
 //! Ratings of concepts, and the schedule they lead to (design.md §6, §8.3).
 //!
-//! A concept's memory state and due date follow from its ratings. Rating it moves the
-//! stored state on by one review; overriding a rating replays the concept's history
-//! with the new rating, so the state is always what its ratings say.
+//! A concept's memory state and due date follow from its ratings: rating it moves the
+//! stored state on by one review.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::Library;
-use super::structure::get_concept;
 use crate::error::{Error, Result};
 use crate::level::Level;
 use crate::schedule::{Memory, Rating, Scheduled, Scheduler};
@@ -20,9 +18,9 @@ pub struct Review {
     pub concept_id: i64,
     /// The session the rating was given in, or `None` for one given outside a session.
     pub session_id: Option<i64>,
-    /// The rating the tutor gave.
+    /// The rating the tutor gave. The schema keeps room for the learner to change it
+    /// later (design.md §15), so `rating` is the one that counts.
     pub proposed_rating: Rating,
-    /// The rating that counts: the tutor's, unless the learner changed it.
     pub rating: Rating,
     /// Why the tutor gave its rating.
     pub reason: String,
@@ -117,44 +115,6 @@ impl Library {
         Ok(Rated {
             review: get_review(&self.conn, id)?,
             concept: concept.name,
-            due_at: Some(scheduled.due_at),
-        })
-    }
-
-    /// Changes a rating to the learner's, and reschedules its concept as if the rating
-    /// had been given that way. Only a concept's latest rating can change: the ones after
-    /// it were given on the schedule it set.
-    pub fn override_rating(&mut self, review_id: i64, rating: Rating) -> Result<Rated> {
-        let review = get_review(&self.conn, review_id)?;
-        let history = self.reviews_of(review.concept_id)?;
-        let Some((latest, earlier)) = history.split_last() else {
-            unreachable!("the review is in its concept's history");
-        };
-        if latest.id != review.id {
-            return Err(Error::Invalid(
-                "only a concept's latest rating can be changed: later ratings were given on the \
-                 schedule this one set"
-                    .into(),
-            ));
-        }
-
-        let scheduler = self.scheduler()?;
-        let ratings: Vec<(i64, Rating)> =
-            earlier.iter().map(|r| (r.created_at, r.rating)).collect();
-        let before = scheduler.replay(&ratings)?.last().map(|s| s.memory);
-        let scheduled = scheduler.review(before, rating, review.created_at)?;
-
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE reviews SET rating = ?1, stability_after = ?2 WHERE id = ?3",
-            params![rating.as_str(), scheduled.memory.stability, review_id],
-        )?;
-        store_schedule(&tx, review.concept_id, &scheduled)?;
-        tx.commit()?;
-
-        Ok(Rated {
-            review: get_review(&self.conn, review_id)?,
-            concept: get_concept(&self.conn, review.concept_id)?.name,
             due_at: Some(scheduled.due_at),
         })
     }
@@ -366,56 +326,5 @@ mod tests {
             Err(Error::Invalid(_))
         ));
         assert!(f.library.concept(f.hooks).unwrap().memory.is_none());
-    }
-
-    #[test]
-    fn overriding_reschedules_as_if_rated_that_way() {
-        let mut f = fixture();
-        let start = now_ms() - 30 * DAY;
-        f.library
-            .rate_concept_at(f.hooks, None, Rating::Good, "x", start)
-            .unwrap();
-        let latest = f
-            .library
-            .rate_concept_at(f.hooks, None, Rating::Good, "x", start + 8 * DAY)
-            .unwrap();
-
-        let changed = f
-            .library
-            .override_rating(latest.review.id, Rating::Again)
-            .unwrap();
-        assert_eq!(changed.review.proposed_rating, Rating::Good);
-        assert_eq!(changed.review.rating, Rating::Again);
-
-        // The same as rating it Again in the first place.
-        let scheduler = f.library.scheduler().unwrap();
-        let expected = scheduler
-            .replay(&[(start, Rating::Good), (start + 8 * DAY, Rating::Again)])
-            .unwrap()[1];
-        let concept = f.library.concept(f.hooks).unwrap();
-        assert_eq!(concept.memory, Some(expected.memory));
-        assert_eq!(concept.due_at, Some(expected.due_at));
-        assert_eq!(changed.review.stability_after, expected.memory.stability);
-    }
-
-    #[test]
-    fn only_the_latest_rating_can_be_overridden() {
-        let mut f = fixture();
-        let start = now_ms() - 30 * DAY;
-        let first = f
-            .library
-            .rate_concept_at(f.hooks, None, Rating::Good, "x", start)
-            .unwrap();
-        f.library
-            .rate_concept_at(f.hooks, None, Rating::Good, "x", start + 8 * DAY)
-            .unwrap();
-        assert!(matches!(
-            f.library.override_rating(first.review.id, Rating::Easy),
-            Err(Error::Invalid(_))
-        ));
-        assert!(matches!(
-            f.library.override_rating(999, Rating::Easy),
-            Err(Error::NotFound { .. })
-        ));
     }
 }

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
 use crate::library::{
-    Area, Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
+    Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
 };
 use crate::notes::parent;
 use crate::sidecar::{FromSidecar, Sidecar, SidecarCommand, ToSidecar};
@@ -95,8 +95,6 @@ pub struct SessionView {
     pub session: Session,
     pub subject: Subject,
     pub focus: Vec<Concept>,
-    /// The areas the focus concepts belong to, in the map's order.
-    pub areas: Vec<Area>,
     pub messages: Vec<Message>,
     /// The level changes and ratings made in the session so far, in order.
     pub changes: Vec<Change>,
@@ -156,12 +154,12 @@ impl Tutor {
         Ok((session, events))
     }
 
-    /// Starts a check of what is due in a subject today, within the daily budget.
+    /// Starts a check of everything due in a subject today.
     pub async fn start_check(&self, subject_id: i64) -> Result<(Session, TutorEvents)> {
         let focus = lock(&self.library).check_focus(subject_id)?;
         if focus.is_empty() {
             return Err(Error::Invalid(
-                "nothing in this subject is due for a check within today's budget".into(),
+                "nothing in this subject is due for a check today".into(),
             ));
         }
         self.start(subject_id, SessionKind::Check, &focus).await
@@ -294,13 +292,6 @@ impl Tutor {
             .iter()
             .map(|&id| library.concept(id))
             .collect::<Result<_>>()?;
-        let mut areas = Vec::<Area>::new();
-        for concept in &focus {
-            if !areas.iter().any(|area| area.id == concept.area_id) {
-                areas.push(library.area(concept.area_id)?);
-            }
-        }
-        areas.sort_by_key(|area| area.position);
         let mut changes: Vec<(i64, Change)> = library
             .level_changes_in_session(session_id)?
             .into_iter()
@@ -328,7 +319,6 @@ impl Tutor {
             session,
             subject,
             focus,
-            areas,
             changes,
             note,
             running,

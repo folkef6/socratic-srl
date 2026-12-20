@@ -1,34 +1,34 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 
 import {
   api,
+  daysFromToday,
   errorText,
-  formatDate,
+  formatAgo,
+  greeting,
   KIND_LABELS,
-  percent,
+  plural,
+  type DueDay,
   type Session,
   type SubjectChecks,
-  type Suggestion,
+  type SubjectProgress,
   type Today,
   type UnendedSession,
 } from "./api.ts";
 import type { Go } from "./App.tsx";
-import { LevelBar } from "./LevelBar.tsx";
-import { Empty, ProgressBar, Recall, Section, Shell } from "./ui.tsx";
+import { SubjectDue } from "./Shell.tsx";
+import { Card, Empty, Icon } from "./ui.tsx";
 
-/** Today: what is due, what to learn next, unfinished sessions, and the subjects. */
-export function Home({ go }: { go: Go }) {
-  const [today, setToday] = useState<Today | null>(null);
+/** The overview: what is due, the week ahead, unfinished sessions, and every subject. */
+export function Home({ today, go }: { today: Today | null; go: Go }) {
   const [unended, setUnended] = useState<UnendedSession[]>([]);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([api.today(), api.unendedSessions()])
-      .then(([today, unended]) => {
-        setToday(today);
-        setUnended(unended);
-      })
+    api
+      .unendedSessions()
+      .then(setUnended)
       .catch((e) => setError(errorText(e)));
   }, []);
 
@@ -43,299 +43,205 @@ export function Home({ go }: { go: Go }) {
       setStarting(false);
     }
   }
+  const startCheck = (subjectId: number) => start(() => api.startCheck(subjectId));
 
-  const dateLine = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const date = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const next = today?.checks[0];
 
   return (
-    <Shell go={go} active="home">
-      <main className="page">
-        <header className="page-head">
-          <p className="eyebrow">{dateLine}</p>
-          <h1>Today</h1>
-        </header>
-        {error && <p className="error banner">{error}</p>}
-
-        {today === null ? (
-          !error && <p className="muted">Loading…</p>
-        ) : (
-          <>
-            {today.subjects.length > 0 && <Stats today={today} />}
-
-            {unended.length > 0 && (
-              <Section title="Continue">
-                <ul className="card-list">
-                  {unended.map((item) => (
-                    <li key={item.session.id}>
-                      <ContinueCard item={item} go={go} />
-                    </li>
-                  ))}
-                </ul>
-              </Section>
-            )}
-
-            {today.subjects.length > 0 && (
-              <>
-                <Section
-                  title="Checks"
-                  aside={today.over_budget > 0 && `${today.over_budget} more due, waiting for room in the budget`}
-                >
-                  {today.checks.length === 0 ? (
-                    <Empty>
-                      {today.checks_used >= today.checks_per_day && today.checks_per_day > 0
-                        ? "That's today's checks done."
-                        : "Nothing is due. Concepts come back here when it's time to check they stuck."}
-                    </Empty>
-                  ) : (
-                    <ul className="card-list">
-                      {today.checks.map((checks) => (
-                        <li key={checks.subject.id}>
-                          <CheckCard
-                            checks={checks}
-                            disabled={starting}
-                            onStart={() => start(() => api.startCheck(checks.subject.id))}
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Section>
-
-                <Section
-                  title="Learn next"
-                  aside={
-                    today.deep_dives_per_day > 0 &&
-                    today.deep_dives_started >= today.deep_dives_per_day &&
-                    "Today's deep dive is done. Another is fine if you have the energy."
-                  }
-                >
-                  {today.suggestions.length === 0 ? (
-                    <Empty>Every concept is at its target level. Extend a map to keep going.</Empty>
-                  ) : (
-                    <ul className="card-list">
-                      {today.suggestions.map((suggestion) => (
-                        <li key={suggestion.concept.id}>
-                          <SuggestionCard
-                            suggestion={suggestion}
-                            disabled={starting}
-                            onStart={() =>
-                              start(() => api.startSession(suggestion.subject.id, "deep_dive", [suggestion.concept.id]))
-                            }
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Section>
-              </>
-            )}
-
-            <Section title="Subjects">
-              <div className="subject-grid">
-                {today.subjects.map(({ subject, concepts, at_target, progress, due }) => (
-                  <button
-                    key={subject.id}
-                    className="card interactive subject-card"
-                    onClick={() => go({ page: "subject", subjectId: subject.id })}
-                  >
-                    <span className="subject-card-head">
-                      <span className="card-title">{subject.name}</span>
-                      {due > 0 && <span className="badge accent">{due} due</span>}
-                    </span>
-                    {subject.goal && <span className="muted small clamp-2">{subject.goal}</span>}
-                    <span className="subject-card-foot">
-                      <ProgressBar value={progress} label="Progress towards the target levels" />
-                      <span className="muted small">
-                        {concepts === 0 ? "No map yet" : `${at_target} of ${concepts} at target · ${percent(progress)}`}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-                <NewSubject go={go} first={today.subjects.length === 0} />
-              </div>
-            </Section>
-          </>
+    <div className="page">
+      <header className="page-head">
+        <div className="page-title">
+          <p className="eyebrow">
+            {date}
+            {today && today.streak > 1 && ` · ${today.streak}-day streak`}
+          </p>
+          <h1>{greeting()}</h1>
+        </div>
+        {next && (
+          <button className="primary" disabled={starting} onClick={() => startCheck(next.subject.id)}>
+            Check {next.subject.name}
+          </button>
         )}
-      </main>
-    </Shell>
-  );
-}
+      </header>
+      {error && <p className="error banner">{error}</p>}
 
-function Stats({ today }: { today: Today }) {
-  const due = today.subjects.reduce((sum, s) => sum + s.due, 0);
-  return (
-    <div className="stats">
-      <div className="stat">
-        <span className="stat-label">Checks</span>
-        <span className="stat-value">
-          {today.checks_used}
-          <span className="stat-of"> / {today.checks_per_day}</span>
-        </span>
-        <ProgressBar value={today.checks_per_day ? today.checks_used / today.checks_per_day : 1} />
-      </div>
-      <div className="stat">
-        <span className="stat-label">Deep dives</span>
-        <span className="stat-value">
-          {today.deep_dives_started}
-          <span className="stat-of"> / {today.deep_dives_per_day}</span>
-        </span>
-        <ProgressBar value={today.deep_dives_per_day ? today.deep_dives_started / today.deep_dives_per_day : 1} />
-      </div>
-      <div className="stat">
-        <span className="stat-label">Due now</span>
-        <span className="stat-value">{due}</span>
-        <span className="muted small">across {today.subjects.length === 1 ? "1 subject" : `${today.subjects.length} subjects`}</span>
-      </div>
+      {today === null ? null : today.subjects.length === 0 ? (
+        <Card className="welcome">
+          <h2>Start with something you want to understand properly</h2>
+          <p className="muted">
+            Name a subject and the tutor maps it out with you, finds where you stand with a few questions, then teaches
+            by asking. What you learn comes back for short checks just before you'd forget it.
+          </p>
+          <div>
+            <button className="primary" onClick={() => go({ page: "new" })}>
+              <Icon name="plus" />
+              New subject
+            </button>
+          </div>
+        </Card>
+      ) : (
+        <>
+          {unended.length > 0 && (
+            <Card title="Continue where you left off">
+              <ul className="rows">
+                {unended.map((item) => (
+                  <li key={item.session.id}>
+                    <ContinueRow item={item} go={go} />
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
+          <Card title="Due today">
+            <p className="card-lead">Least likely to be remembered first. Skip any: nothing is locked.</p>
+            {today.checks.length === 0 ? (
+              <Empty>Nothing is due. Concepts come back here when it's time to check they stuck.</Empty>
+            ) : (
+              <ul className="rows">
+                {today.checks.map((checks) => (
+                  <li key={checks.subject.id}>
+                    <DueRow checks={checks} disabled={starting} onStart={() => startCheck(checks.subject.id)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <Card title="This week" aside="From each concept's next check">
+            <Week days={today.week} go={go} />
+          </Card>
+
+          <Card title="All subjects">
+            <SubjectTable subjects={today.subjects} go={go} />
+          </Card>
+        </>
+      )}
     </div>
   );
 }
 
-function ContinueCard({ item, go }: { item: UnendedSession; go: Go }) {
+function ContinueRow({ item, go }: { item: UnendedSession; go: Go }) {
   const { session, subject, focus } = item;
   return (
-    <button className="card interactive row-card" onClick={() => go({ page: "session", sessionId: session.id })}>
-      <span className={`kind-icon ${session.kind}`} aria-hidden="true" />
-      <span className="row-card-body">
-        <span className="card-title">
+    <button className="row-button" onClick={() => go({ page: "session", sessionId: session.id })}>
+      <span className={`kind-dot ${session.kind}`} aria-hidden="true" />
+      <span className="row-text">
+        <span className="row-title">
           {KIND_LABELS[session.kind]}
           {focus.length > 0 && `: ${focus.slice(0, 3).join(", ")}${focus.length > 3 ? "…" : ""}`}
         </span>
-        <span className="muted small">
-          {subject} · started {formatDate(session.started_at)}
+        <span className="row-sub">
+          {subject} · started {formatAgo(session.started_at)}
         </span>
       </span>
-      <span className="row-card-action">Continue →</span>
+      <span className="row-action">Continue</span>
     </button>
   );
 }
 
-function CheckCard({ checks, disabled, onStart }: { checks: SubjectChecks; disabled: boolean; onStart: () => void }) {
-  const n = checks.concepts.length;
+function DueRow({ checks, disabled, onStart }: { checks: SubjectChecks; disabled: boolean; onStart: () => void }) {
+  const { subject, concepts } = checks;
+  // The weakest concept leads, so its time away stands for the subject's.
+  const lastReview = concepts[0].memory?.last_review_at;
+  const away = lastReview === undefined ? null : -daysFromToday(lastReview);
   return (
-    <div className="card row-card">
-      <span className="kind-icon check" aria-hidden="true" />
-      <span className="row-card-body">
-        <span className="card-title">{checks.subject.name}</span>
-        <span className="chips">
-          {checks.concepts.map((concept) => (
-            <span key={concept.id} className="chip">
-              {concept.name}
-              <Recall concept={concept} />
-            </span>
-          ))}
-        </span>
+    <div className="due-row">
+      <span className="away" title={lastReview === undefined ? undefined : `Last checked ${formatAgo(lastReview)}`}>
+        {away === null ? "-" : `${away} d`}
       </span>
-      <button className="primary" disabled={disabled} onClick={onStart}>
-        Check {n === 1 ? "1 concept" : `${n} concepts`}
-      </button>
-    </div>
-  );
-}
-
-function SuggestionCard({
-  suggestion,
-  disabled,
-  onStart,
-}: {
-  suggestion: Suggestion;
-  disabled: boolean;
-  onStart: () => void;
-}) {
-  const { subject, concept, why } = suggestion;
-  return (
-    <div className="card row-card">
-      <span className="kind-icon deep_dive" aria-hidden="true" />
-      <span className="row-card-body">
-        <span className="card-title">
-          {concept.name}{" "}
-          {why === "failed_check" && (
-            <span className="badge rating-again" title="Its latest check failed">
-              Missed a check
-            </span>
-          )}
-        </span>
-        <span className="muted small row">
-          {subject.name}
-          <LevelBar level={concept.level} />
-        </span>
+      <span className="row-text">
+        <span className="row-title">{subject.name}</span>
+        <span className="row-sub">{concepts.map((c) => c.name).join(" · ")}</span>
       </span>
+      <span className="row-count">{plural(concepts.length, "concept")}</span>
       <button disabled={disabled} onClick={onStart}>
-        Deep dive
+        Check
       </button>
     </div>
   );
 }
 
-/** Creates a subject and starts the placement session that maps it out. */
-function NewSubject({ go, first }: { go: Go; first: boolean }) {
-  const [open, setOpen] = useState(first);
-  const [name, setName] = useState("");
-  const [goal, setGoal] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const subject = await api.createSubject(name, goal);
-      const session = await api.startSession(subject.id, "placement", []);
-      go({ page: "session", sessionId: session.id });
-    } catch (e) {
-      setError(errorText(e));
-      setBusy(false);
-    }
-  }
-
-  if (!open) {
-    return (
-      <button className="card new-subject" onClick={() => setOpen(true)}>
-        <span className="plus" aria-hidden="true">
-          +
-        </span>
-        New subject
-      </button>
-    );
-  }
-
+/** Seven day columns, each with what falls due that day, grouped by subject. */
+function Week({ days, go }: { days: DueDay[]; go: Go }) {
   return (
-    <form className="card stack new-subject-form" onSubmit={submit}>
-      <span className="card-title">{first ? "Start with something you want to understand properly" : "New subject"}</span>
-      <label>
-        Subject
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Frontend development"
-          required
-          autoFocus={!first}
-        />
-      </label>
-      <label>
-        <span>
-          Your goal <span className="muted">(optional)</span>
-        </span>
-        <input
-          value={goal}
-          onChange={(e) => setGoal(e.target.value)}
-          placeholder="Build and debug production React apps with confidence"
-        />
-      </label>
-      <p className="muted small">
-        A placement session follows: the tutor proposes a map of areas and concepts, you edit it, and a few questions
-        find your starting level.
-      </p>
-      {error && <p className="error">{error}</p>}
-      <div className="row">
-        <button className="primary" disabled={busy || !name.trim()}>
-          {busy ? "Starting…" : "Create and start placement"}
-        </button>
-        {!first && (
-          <button type="button" className="ghost" onClick={() => setOpen(false)}>
-            Cancel
-          </button>
-        )}
-      </div>
-    </form>
+    <ol className="week">
+      {days.map((day, index) => {
+        const bySubject = new Map<number, { name: string; concepts: string[] }>();
+        for (const c of day.concepts) {
+          const entry = bySubject.get(c.subject_id) ?? { name: c.subject, concepts: [] };
+          entry.concepts.push(c.concept);
+          bySubject.set(c.subject_id, entry);
+        }
+        const label = new Date(day.starts_at).toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
+        return (
+          <li key={day.starts_at} className={index === 0 ? "day today" : "day"}>
+            <span className="day-name">{index === 0 ? `Today` : label}</span>
+            {[...bySubject].map(([id, { name, concepts }]) => (
+              <button
+                key={id}
+                className="day-item"
+                title={concepts.join(", ")}
+                onClick={() => go({ page: "subject", subjectId: id })}
+              >
+                <span className="day-item-name">{name}</span>
+                <span className="day-item-count">{concepts.length === 1 ? concepts[0] : `${concepts.length} concepts`}</span>
+              </button>
+            ))}
+            <span className="day-total">{day.concepts.length === 0 ? "Free" : plural(day.concepts.length, "check")}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function SubjectTable({ subjects, go }: { subjects: SubjectProgress[]; go: Go }) {
+  return (
+    <div className="table-scroll">
+      <table className="subject-table">
+        <thead>
+          <tr>
+            <th scope="col">Subject</th>
+            <th scope="col">Concept levels</th>
+            <th scope="col" className="num">
+              Average
+            </th>
+            <th scope="col">Next check</th>
+          </tr>
+        </thead>
+        <tbody>
+          {subjects.map((progress) => {
+            const { subject, levels } = progress;
+            const average = levels.length ? levels.reduce((a, b) => a + b, 0) / levels.length : null;
+            return (
+              <tr key={subject.id}>
+                <th scope="row">
+                  <button className="link-row" onClick={() => go({ page: "subject", subjectId: subject.id })}>
+                    {subject.name}
+                  </button>
+                </th>
+                <td>
+                  <span className="level-cells" aria-label={`Levels ${levels.join(", ")}`}>
+                    {levels.map((level, i) => (
+                      // Each level is a shade of the accent, light to full.
+                      <span key={i} className={`level-cell l${level}`}>
+                        {level}
+                      </span>
+                    ))}
+                    {levels.length === 0 && <span className="muted">No map yet</span>}
+                  </span>
+                </td>
+                <td className="num average">{average === null ? "-" : average.toFixed(1)}</td>
+                <td>
+                  <SubjectDue progress={progress} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }

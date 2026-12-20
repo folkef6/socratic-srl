@@ -8,10 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use socratic_srl_core::Rating;
 use socratic_srl_core::library::{
-    Library, MAX_PER_DAY, MODELS, Message, Rated, Session, SessionKind, Settings, Subject,
-    SubjectMap, Today,
+    Library, MODELS, Message, Session, SessionKind, SessionRecord, Settings, Subject, SubjectMap,
+    Today,
 };
 use socratic_srl_core::schedule::RETENTION_RANGE;
 use socratic_srl_core::sidecar::SidecarCommand;
@@ -116,8 +115,7 @@ async fn start_session(
     Ok(session)
 }
 
-/// Starts a check of what is due in a subject today, chosen by the backend within the
-/// daily budget.
+/// Starts a check of everything due in a subject today, chosen by the backend.
 #[tauri::command]
 async fn start_check(app: AppHandle, d: State<'_, Desktop>, subject_id: i64) -> Cmd<Session> {
     let (session, events) = d.tutor.start_check(subject_id).await.map_err(err)?;
@@ -130,12 +128,10 @@ fn today(d: State<Desktop>) -> Cmd<Today> {
     lock(&d.library).today().map_err(err)
 }
 
-/// Replaces the tutor's rating of a concept with the learner's.
+/// A subject's sessions, newest first, each with what came of it.
 #[tauri::command]
-fn override_rating(d: State<Desktop>, review_id: i64, rating: Rating) -> Cmd<Rated> {
-    lock(&d.library)
-        .override_rating(review_id, rating)
-        .map_err(err)
+fn session_history(d: State<Desktop>, subject_id: i64) -> Cmd<Vec<SessionRecord>> {
+    lock(&d.library).session_history(subject_id).map_err(err)
 }
 
 #[tauri::command]
@@ -174,8 +170,6 @@ struct SettingsView {
     models: Vec<ModelOption>,
     /// The desired retention allowed: `[lowest, highest]`.
     retention_range: [f32; 2],
-    /// The most checks or deep dives a day.
-    max_per_day: u32,
 }
 
 #[derive(Serialize)]
@@ -193,7 +187,6 @@ fn settings(d: State<Desktop>) -> Cmd<SettingsView> {
             .map(|&(id, label)| ModelOption { id, label })
             .collect(),
         retention_range: [*RETENTION_RANGE.start(), *RETENTION_RANGE.end()],
-        max_per_day: MAX_PER_DAY,
     })
 }
 
@@ -236,7 +229,7 @@ pub fn run() {
             start_session,
             start_check,
             today,
-            override_rating,
+            session_history,
             resume_session,
             send_message,
             request_end,

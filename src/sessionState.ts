@@ -4,7 +4,7 @@
 
 import type { Change, Concept, Message, NoteEdit, Rated, Session, SessionView, Structure, TutorEvent } from "./api.ts";
 
-export type PanelItem =
+export type ActivityItem =
   | { key: string; at: number; kind: "change"; change: Change }
   | { key: string; at: number; kind: "edit"; edit: NoteEdit };
 
@@ -20,7 +20,7 @@ export type SessionState = {
   tutorTurn: boolean;
   focus: Concept[];
   /** What the tutor changed, oldest first. */
-  panel: PanelItem[];
+  activity: ActivityItem[];
   proposal: Structure | null;
   status: Status;
   /** Why the conversation broke off, if it said. */
@@ -37,8 +37,6 @@ export type Action =
   | { type: "waiting" }
   | { type: "resumed" }
   | { type: "proposal_answered" }
-  /** The learner changed a rating; `rated` is the review as it now stands. */
-  | { type: "rating_changed"; rated: Rated }
   | { type: "failed"; error: string }
   | { type: "dismiss_error" };
 
@@ -48,7 +46,7 @@ export const initialState: SessionState = {
   streaming: "",
   tutorTurn: false,
   focus: [],
-  panel: [],
+  activity: [],
   proposal: null,
   status: "running",
   stoppedReason: null,
@@ -67,7 +65,7 @@ export function reduce(state: SessionState, action: Action): SessionState {
         view,
         messages: view.messages,
         focus: view.focus,
-        panel: panelOf(view),
+        activity: activityOf(view),
         proposal: view.proposal,
         status,
         note: view.note,
@@ -91,15 +89,6 @@ export function reduce(state: SessionState, action: Action): SessionState {
       return { ...state, status: "running", tutorTurn: true, stoppedReason: null, error: null };
     case "proposal_answered":
       return { ...state, proposal: null, tutorTurn: true, error: null };
-    case "rating_changed": {
-      const { rated } = action;
-      const panel = state.panel.map((item) =>
-        item.kind === "change" && item.change.kind === "rated" && item.change.rated.review.id === rated.review.id
-          ? { ...item, change: { kind: "rated" as const, rated } }
-          : item,
-      );
-      return { ...state, panel, focus: withSchedule(state.focus, rated), error: null };
-    }
     case "failed":
       return { ...state, tutorTurn: false, error: action.error };
     case "dismiss_error":
@@ -132,10 +121,10 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
           : change.kind === "rated"
             ? withSchedule(state.focus, change.rated)
             : state.focus;
-      return { ...state, focus, panel: addItem(state.panel, changeItem(change, Date.now())) };
+      return { ...state, focus, activity: addItem(state.activity, changeItem(change, Date.now())) };
     }
     case "note_edited":
-      return { ...state, panel: addItem(state.panel, editItem(event.edit)) };
+      return { ...state, activity: addItem(state.activity, editItem(event.edit)) };
     case "proposal":
       return { ...state, proposal: event.structure, streaming: "", tutorTurn: false };
     case "ended":
@@ -167,11 +156,11 @@ function addMessage(messages: Message[], message: Message): Message[] {
   return messages.some((m) => m.id === message.id) ? messages : [...messages, message];
 }
 
-function addItem(panel: PanelItem[], item: PanelItem): PanelItem[] {
-  return panel.some((i) => i.key === item.key) ? panel : [...panel, item];
+function addItem(activity: ActivityItem[], item: ActivityItem): ActivityItem[] {
+  return activity.some((i) => i.key === item.key) ? activity : [...activity, item];
 }
 
-function changeItem(change: Change, now: number): PanelItem {
+function changeItem(change: Change, now: number): ActivityItem {
   switch (change.kind) {
     case "level_changed":
       return { key: `level-${change.change.id}`, at: change.change.created_at, kind: "change", change };
@@ -184,10 +173,10 @@ function changeItem(change: Change, now: number): PanelItem {
   }
 }
 
-function editItem(edit: NoteEdit): PanelItem {
+function editItem(edit: NoteEdit): ActivityItem {
   return { key: `edit-${edit.id}`, at: edit.created_at, kind: "edit", edit };
 }
 
-function panelOf(view: SessionView): PanelItem[] {
+function activityOf(view: SessionView): ActivityItem[] {
   return [...view.changes.map((c) => changeItem(c, 0)), ...view.note_edits.map(editItem)].sort((a, b) => a.at - b.at);
 }
