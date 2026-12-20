@@ -2,7 +2,7 @@
 // current by the tutor's events. Events can repeat what the stored session already
 // holds (see events.ts), so everything with an id is added once.
 
-import type { Change, Concept, Message, NoteEdit, Session, SessionView, Structure, TutorEvent } from "./api.ts";
+import type { Change, Concept, Message, NoteEdit, Rated, Session, SessionView, Structure, TutorEvent } from "./api.ts";
 
 export type PanelItem =
   | { key: string; at: number; kind: "change"; change: Change }
@@ -37,6 +37,8 @@ export type Action =
   | { type: "waiting" }
   | { type: "resumed" }
   | { type: "proposal_answered" }
+  /** The learner changed a rating; `rated` is the review as it now stands. */
+  | { type: "rating_changed"; rated: Rated }
   | { type: "failed"; error: string }
   | { type: "dismiss_error" };
 
@@ -89,6 +91,15 @@ export function reduce(state: SessionState, action: Action): SessionState {
       return { ...state, status: "running", tutorTurn: true, stoppedReason: null, error: null };
     case "proposal_answered":
       return { ...state, proposal: null, tutorTurn: true, error: null };
+    case "rating_changed": {
+      const { rated } = action;
+      const panel = state.panel.map((item) =>
+        item.kind === "change" && item.change.kind === "rated" && item.change.rated.review.id === rated.review.id
+          ? { ...item, change: { kind: "rated" as const, rated } }
+          : item,
+      );
+      return { ...state, panel, focus: withSchedule(state.focus, rated), error: null };
+    }
     case "failed":
       return { ...state, tutorTurn: false, error: action.error };
     case "dismiss_error":
@@ -118,7 +129,9 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
       const focus =
         change.kind === "level_changed"
           ? state.focus.map((c) => (c.id === change.change.concept_id ? { ...c, level: change.change.to_level } : c))
-          : state.focus;
+          : change.kind === "rated"
+            ? withSchedule(state.focus, change.rated)
+            : state.focus;
       return { ...state, focus, panel: addItem(state.panel, changeItem(change, Date.now())) };
     }
     case "note_edited":
@@ -141,6 +154,11 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
   }
 }
 
+/** The focus with a rated concept's new due date. Just rated, its recall is all but certain. */
+function withSchedule(focus: Concept[], rated: Rated): Concept[] {
+  return focus.map((c) => (c.id === rated.review.concept_id ? { ...c, due_at: rated.due_at, recall: 1 } : c));
+}
+
 function statusOf(session: Session, running: boolean): Status {
   return session.ended ? "ended" : running ? "running" : "stopped";
 }
@@ -159,6 +177,8 @@ function changeItem(change: Change, now: number): PanelItem {
       return { key: `level-${change.change.id}`, at: change.change.created_at, kind: "change", change };
     case "concept_added":
       return { key: `concept-${change.concept.id}`, at: change.concept.created_at, kind: "change", change };
+    case "rated":
+      return { key: `rated-${change.rated.review.id}`, at: change.rated.review.created_at, kind: "change", change };
     default:
       return { key: `${change.kind}-${now}`, at: now, kind: "change", change };
   }

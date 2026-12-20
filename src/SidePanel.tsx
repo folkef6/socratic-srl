@@ -1,10 +1,11 @@
-import { LEVEL_MEANINGS, type Area, type Concept, type NoteEdit } from "./api.ts";
+import { formatDue, LEVEL_MEANINGS, ratingLabel, type Area, type Concept, type NoteEdit } from "./api.ts";
 import { LevelBar } from "./LevelBar.tsx";
 import type { PanelItem } from "./sessionState.ts";
+import { RatingBadge } from "./ui.tsx";
 
 /**
  * The focus concepts with their current levels, grouped by area, and what the tutor
- * changed, newest first.
+ * changed (levels, ratings, notes), newest first.
  */
 export function SidePanel({
   focus,
@@ -42,7 +43,7 @@ export function SidePanel({
 
       <h2>In this session</h2>
       {panel.length === 0 ? (
-        <p className="muted small">Level changes and note edits show up here as they happen.</p>
+        <p className="muted small">Level changes, ratings and note edits show up here as they happen.</p>
       ) : (
         <ul className="feed">
           {[...panel].reverse().map((item) => (
@@ -61,8 +62,29 @@ function ChangeItem({ item }: { item: Extract<PanelItem, { kind: "change" }> }) 
       const { from_level, to_level, reason } = change.change;
       return (
         <div className={`feed-item level ${to_level > from_level ? "up" : "down"}`}>
-          <strong>{change.concept}</strong>: level {from_level} → {to_level}
+          <span className="feed-line">
+            <strong>{change.concept}</strong>
+            <span className="level-change">
+              {from_level} → {to_level}
+            </span>
+          </span>
           <p className="small">{reason}</p>
+        </div>
+      );
+    }
+    case "rated": {
+      const { review, concept, due_at } = change.rated;
+      return (
+        <div className="feed-item">
+          <span className="feed-line">
+            <strong>{concept}</strong>
+            <RatingBadge rating={review.rating} />
+          </span>
+          <p className="small">
+            {review.reason}
+            {review.rating !== review.proposed_rating && <> You changed it from {ratingLabel(review.proposed_rating)}.</>}
+            {due_at !== null && <> Next check {formatDue(due_at)}.</>}
+          </p>
         </div>
       );
     }

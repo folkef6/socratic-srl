@@ -7,6 +7,7 @@ import {
   KIND_LABELS,
   type Message,
   type ProposalAnswer,
+  type Rating,
   type TutorEvent,
 } from "./api.ts";
 import type { Go } from "./App.tsx";
@@ -14,6 +15,7 @@ import { subscribe } from "./events.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ProposalEditor } from "./ProposalEditor.tsx";
 import { initialState, reduce } from "./sessionState.ts";
+import { SessionSummary } from "./SessionSummary.tsx";
 import { SidePanel } from "./SidePanel.tsx";
 
 export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
@@ -21,6 +23,8 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
   const { view, status } = state;
   // Opening an unfinished session continues it, once per visit.
   const continued = useRef(false);
+  // An ended session shows its summary; the conversation is a click away.
+  const [showTranscript, setShowTranscript] = useState(false);
 
   const refresh = useCallback(() => {
     api
@@ -87,32 +91,52 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
     await api.answerProposal(sessionId, answer);
     dispatch({ type: "proposal_answered" });
   };
+  const changeRating = async (reviewId: number, rating: Rating) => {
+    // Errors go back to the rating's row.
+    dispatch({ type: "rating_changed", rated: await api.overrideRating(reviewId, rating) });
+  };
 
   if (!view) {
     return (
       <main className="page narrow">
-        {state.error ? <p className="error">{state.error}</p> : <p className="muted">Loading…</p>}
+        {state.error ? <p className="error banner">{state.error}</p> : <p className="muted">Loading…</p>}
       </main>
     );
   }
 
-  const title =
-    view.session.kind === "placement" ? KIND_LABELS.placement : `${KIND_LABELS[view.session.kind]}: ${state.focus.map((c) => c.name).join(", ")}`;
+  const topic =
+    view.session.kind === "placement"
+      ? view.subject.name
+      : view.session.kind === "check"
+        ? plural(state.focus.length, "concept")
+        : state.focus.map((c) => c.name).join(", ");
   const canType = status === "running" && !state.tutorTurn && !state.proposal;
+  const toSubject = () => go({ page: "subject", subjectId: view.subject.id });
+  const summary = status === "ended" && !showTranscript;
 
   return (
     <div className="session">
       <header className="session-header">
-        <button className="link" onClick={() => go({ page: "subject", subjectId: view.subject.id })}>
-          ← {view.subject.name}
+        <button className="back" onClick={toSubject} title={`Back to ${view.subject.name}`}>
+          <span aria-hidden="true">←</span>
+          <span className="back-label">{view.subject.name}</span>
         </button>
-        <h1>{title}</h1>
+        <span className={`kind-icon ${view.session.kind}`} aria-hidden="true" />
+        <h1>
+          <span className="session-kind">{KIND_LABELS[view.session.kind]}</span>
+          <span className="session-topic">{topic}</span>
+        </h1>
         <span className="spacer" />
+        {status === "ended" && (
+          <button className="ghost" onClick={() => setShowTranscript(!showTranscript)}>
+            {showTranscript ? "Show summary" : "Show conversation"}
+          </button>
+        )}
         {status === "running" && (
           <button
             onClick={endSession}
             disabled={state.tutorTurn || !!state.proposal}
-            title="The tutor brings your notes up to date and writes the session note. Leaving the screen instead keeps the session open to continue later."
+            title="The tutor brings your notes up to date, rates what it checked, and writes the session note. Leaving the screen instead keeps the session open to continue later."
           >
             End session
           </button>
@@ -121,7 +145,17 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
 
       <div className="session-body">
         <section className="chat">
-          <Transcript messages={state.messages} streaming={state.streaming} thinking={state.tutorTurn} />
+          {summary ? (
+            <SessionSummary
+              panel={state.panel}
+              note={state.note}
+              onChangeRating={changeRating}
+              onBack={toSubject}
+              backLabel={`Back to ${view.subject.name}`}
+            />
+          ) : (
+            <Transcript messages={state.messages} streaming={state.streaming} thinking={state.tutorTurn} />
+          )}
           {state.error && (
             <p className="error banner">
               {state.error}{" "}
@@ -141,17 +175,7 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
               </button>
             </div>
           )}
-          {status === "ended" ? (
-            <div className="summary">
-              <h2>Session ended</h2>
-              {state.note && <Markdown text={state.note} />}
-              <button className="primary" onClick={() => go({ page: "subject", subjectId: view.subject.id })}>
-                Back to {view.subject.name}
-              </button>
-            </div>
-          ) : (
-            status === "running" && <Composer disabled={!canType} onSend={send} />
-          )}
+          {status === "running" && <Composer disabled={!canType} onSend={send} />}
           {state.proposal && (
             <ProposalEditor subjectId={view.subject.id} proposal={state.proposal} onAnswer={answer} />
           )}
@@ -202,7 +226,13 @@ function Transcript({ messages, streaming, thinking }: { messages: Message[]; st
           <Markdown text={streaming} />
         </div>
       ) : (
-        thinking && <p className="thinking">Thinking…</p>
+        thinking && (
+          <p className="thinking" aria-label="The tutor is thinking">
+            <span />
+            <span />
+            <span />
+          </p>
+        )
       )}
       <div ref={end} />
     </div>
@@ -238,31 +268,36 @@ function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: stri
 
   return (
     <div className="composer">
-      <div className="quick">
-        {QUICK.map((q) => (
-          <button key={q.text} className="small" disabled={disabled} onClick={() => onSend(q.text)}>
-            {q.label}
-          </button>
-        ))}
-        <span className="spacer" />
-        <label className="small toggle">
-          <input type="checkbox" checked={code} onChange={(e) => setCode(e.target.checked)} /> Code
-        </label>
-      </div>
-      <div className="composer-row">
+      <div className="composer-box">
         <textarea
           className={code ? "code" : undefined}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder={code ? "Write code. Ctrl+Enter sends." : "Your answer. Enter sends, Shift+Enter for a new line."}
-          rows={code ? 6 : 3}
+          rows={code ? 6 : 2}
           autoFocus
         />
-        <button className="primary" disabled={disabled || !text.trim()} onClick={submit}>
-          Send
-        </button>
+        <div className="composer-bar">
+          {QUICK.map((q) => (
+            <button key={q.text} className="pill" disabled={disabled} onClick={() => onSend(q.text)}>
+              {q.label}
+            </button>
+          ))}
+          <span className="spacer" />
+          <label className="toggle">
+            <input type="checkbox" checked={code} onChange={(e) => setCode(e.target.checked)} />
+            <span>Code</span>
+          </label>
+          <button className="primary send" disabled={disabled || !text.trim()} onClick={submit} aria-label="Send">
+            Send
+          </button>
+        </div>
       </div>
     </div>
   );
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }

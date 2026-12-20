@@ -114,7 +114,8 @@ pub struct NoteEdit {
 }
 
 impl Library {
-    /// Starts a session on a subject. Every focus concept must belong to the subject.
+    /// Starts a session on a subject. Every focus concept must belong to the subject, and
+    /// only a placement can start without any: it makes its own.
     pub fn create_session(
         &mut self,
         subject_id: i64,
@@ -122,6 +123,12 @@ impl Library {
         focus: &[i64],
     ) -> Result<Session> {
         get_subject(&self.conn, subject_id)?;
+        if focus.is_empty() && kind != SessionKind::Placement {
+            return Err(Error::Invalid(format!(
+                "a {} needs at least one focus concept",
+                kind.label()
+            )));
+        }
         for &concept_id in focus {
             if subject_of_concept(&self.conn, concept_id)? != subject_id {
                 return Err(Error::Invalid(format!(
@@ -470,6 +477,23 @@ mod tests {
             library.create_session(subject, SessionKind::Check, &[joins.id]),
             Err(Error::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn only_a_placement_starts_without_focus() {
+        let (_dir, mut library) = library();
+        let (subject, _, _) = setup(&mut library);
+        for kind in [SessionKind::DeepDive, SessionKind::Check] {
+            assert!(matches!(
+                library.create_session(subject, kind, &[]),
+                Err(Error::Invalid(_))
+            ));
+        }
+        assert!(
+            library
+                .create_session(subject, SessionKind::Placement, &[])
+                .is_ok()
+        );
     }
 
     #[test]

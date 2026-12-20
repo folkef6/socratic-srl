@@ -13,6 +13,9 @@ use crate::notes::parent;
 
 const INSTRUCTIONS: &str = include_str!("instructions.md");
 
+/// How many of a focus concept's latest ratings Claude is shown.
+const RECENT_RATINGS: usize = 5;
+
 /// The first message of a new session, from the app, so the tutor speaks first.
 pub const OPENING: &str = "(App: The session starts now. Begin as this kind of session asks.)";
 
@@ -119,11 +122,16 @@ pub(crate) fn in_subject(subject: &Subject, note_path: &str) -> String {
         .to_owned()
 }
 
-/// "next check due 2026-12-12", or that it isn't scheduled.
+/// "recall 72%, next check due 2026-12-12", or that it isn't scheduled.
 pub(crate) fn schedule(concept: &Concept) -> String {
-    match concept.due_at {
-        Some(due) => format!("next check due {}", local_date(due)),
-        None => "not scheduled for checks yet".to_owned(),
+    match (concept.due_at, concept.recall) {
+        (Some(due), Some(recall)) => format!(
+            "recall {:.0}%, next check due {}",
+            recall * 100.0,
+            local_date(due)
+        ),
+        (Some(due), None) => format!("next check due {}", local_date(due)),
+        (None, _) => "not scheduled for checks yet".to_owned(),
     }
 }
 
@@ -144,20 +152,27 @@ fn write_session(out: &mut String, session: &Session, concepts: &HashMap<i64, &C
              3. Give every concept a starting level with `set_level`, saying what the diagnostic \
              showed. Where you infer a level from answers about related concepts, say so in the \
              reason.\n\
-             4. Write what you learned about the learner into `subject.md`, then end the session."
+             4. Rate every concept you placed at level 2 or above with `rate_review`, by how \
+             the diagnostic answers about it went, so it enters the schedule.\n\
+             5. Write what you learned about the learner into `subject.md`, then end the session."
         }
         SessionKind::DeepDive => {
             "This is a **deep dive** into the focus concept below. Before teaching anything, ask \
              one cold question about it, and one about an open misconception from its note if \
              there is one: the answers show what stuck since last time. Then teach with the \
-             loop above until the learner can do it independently, or wants to stop."
+             loop above until the learner can do it independently, or wants to stop. Before \
+             ending, rate the concept with `rate_review` if it is at level 2 or above: by the \
+             cold question if it was scheduled before, otherwise by how well the learner held \
+             it at the end."
         }
         SessionKind::Check => {
-            "This is a **check** of the focus concepts below: is the understanding still there? \
-             For each, ask two or three questions from a new angle, mixing the concepts, without \
-             saying which one comes next. Don't teach beyond a short correction. If a concept has \
-             clearly slipped, lower its level if the gap is real, and add it to the note's open \
-             threads so a deep dive can follow."
+            "This is a **check** of the focus concepts below, which are due: is the \
+             understanding still there? For each, ask two or three questions the learner hasn't \
+             seen, from a new angle, mixing the concepts, without saying which one comes next. \
+             Don't teach beyond a short correction. Rate each concept with `rate_review` as soon \
+             as its questions are done, by how the first one went. If a concept has clearly \
+             slipped, lower its level if the gap is real, and add it to the note's open threads \
+             so a deep dive can follow. A concept you don't get to stays due; don't rate it."
         }
     });
     let focus: Vec<String> = session
@@ -213,6 +228,17 @@ fn write_focus(
     let parents = prerequisites_of(map, &concepts, concept.id);
     if !parents.is_empty() {
         writeln!(out, "Builds on: {}.", parents.join(", ")).unwrap();
+    }
+
+    let reviews = library.reviews_of(concept.id)?;
+    if !reviews.is_empty() {
+        let recent: Vec<String> = reviews
+            .iter()
+            .rev()
+            .take(RECENT_RATINGS)
+            .map(|r| format!("{} on {}", r.rating.label(), local_date(r.created_at)))
+            .collect();
+        writeln!(out, "Latest ratings, newest first: {}.", recent.join(", ")).unwrap();
     }
     out.push('\n');
 
@@ -279,7 +305,8 @@ fn prerequisites_of(
         .collect()
 }
 
-fn local_date(ms: i64) -> String {
+/// A moment as the learner's local date: "2026-12-12".
+pub(crate) fn local_date(ms: i64) -> String {
     Local
         .timestamp_millis_opt(ms)
         .single()

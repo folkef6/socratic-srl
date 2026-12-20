@@ -14,6 +14,7 @@ const TOOL_NAMES = [
   "get_map",
   "get_concept",
   "set_level",
+  "rate_review",
   "add_concept",
   "propose_structure",
   "end_session",
@@ -73,6 +74,21 @@ export function tutorTools(callRust: CallRust) {
         forward("set_level"),
       ),
       tool(
+        "rate_review",
+        "Rate how a focus concept held up, which schedules its next check. Once per concept " +
+          "per session, and only for concepts at level 2 or above. Rate by the first, cold " +
+          "question about it, not by how the session ended; for a concept new to the learner " +
+          "in this session, by how well they held it at the end. again: couldn't reconstruct " +
+          "it without being taught again. hard: got there with nudges or after a wrong start. " +
+          "good: solid and unprompted. easy: solid, fast, and handled a twist or edge case.",
+        {
+          concept_id: conceptId,
+          rating: z.enum(["again", "hard", "good", "easy"]),
+          reason: z.string().min(1).describe("One sentence on what the learner showed."),
+        },
+        forward("rate_review"),
+      ),
+      tool(
         "add_concept",
         "Add a concept to an area when the session uncovers one the map lacks. Creates its " +
           "note. Prefer an existing concept when the idea fits inside it.",
@@ -101,7 +117,9 @@ export function tutorTools(callRust: CallRust) {
       ),
       tool(
         "end_session",
-        "End the session. Before calling it, update the notes of the concepts you worked on. " +
+        "End the session. Before calling it, update the notes of the concepts you worked on, " +
+          "and rate the focus concepts that need it: the call is refused while a concept at " +
+          "level 2 or above has never been rated. " +
           "`note` is the session note in markdown: what was covered, how it went, and what to " +
           "pick up next time. Afterwards, say a short goodbye; the session closes when your " +
           "turn ends.",

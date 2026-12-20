@@ -8,10 +8,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::context::{in_subject, render_map, schedule};
+use super::context::{in_subject, local_date, render_map, schedule};
 use crate::error::{Error, Result};
 use crate::level::Level;
-use crate::library::{Concept, LevelChange, Library, Session, SubjectMap};
+use crate::library::{Concept, LevelChange, Library, Rated, Session, SubjectMap};
+use crate::schedule::Rating;
 
 /// What a tool call changed, for the session screen's side panel.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -23,6 +24,10 @@ pub enum Change {
     },
     ConceptAdded {
         concept: Concept,
+    },
+    /// A concept was rated, and rescheduled.
+    Rated {
+        rated: Rated,
     },
     /// An accepted structure was saved.
     MapExtended {
@@ -65,6 +70,13 @@ struct SetLevelInput {
 }
 
 #[derive(Deserialize)]
+struct RateReviewInput {
+    concept_id: i64,
+    rating: Rating,
+    reason: String,
+}
+
+#[derive(Deserialize)]
 struct AddConceptInput {
     area_id: i64,
     name: String,
@@ -85,6 +97,7 @@ pub fn handle(library: &mut Library, session: &Session, name: &str, input: Value
         "get_map" => get_map(library, session),
         "get_concept" => parse(input).and_then(|i| get_concept(library, session, i)),
         "set_level" => parse(input).and_then(|i| set_level(library, session, i)),
+        "rate_review" => parse(input).and_then(|i| rate_review(library, session, i)),
         "add_concept" => parse(input).and_then(|i| add_concept(library, session, i)),
         "end_session" => parse(input).and_then(|i| end_session(library, session, i)),
         _ => Err(Error::Invalid(format!("there is no tool named {name}"))),
@@ -210,6 +223,43 @@ fn set_level(
     }
 }
 
+fn rate_review(
+    library: &mut Library,
+    session: &Session,
+    input: RateReviewInput,
+) -> Result<ToolOutcome> {
+    let map = library.subject_map(session.subject_id)?;
+    let concept = concept_in(&map, input.concept_id)?;
+    // The focus as stored: a placement's grows once its map is saved.
+    if !library.session(session.id)?.focus.contains(&concept.id) {
+        return Err(Error::Invalid(format!(
+            "{} is not in this session's focus; rate only focus concepts",
+            concept.name
+        )));
+    }
+    let rated = library.rate_concept(concept.id, Some(session.id), input.rating, &input.reason)?;
+    let due = rated.due_at.expect("a rated concept is scheduled");
+    let days = library
+        .scheduler()?
+        .calendar()
+        .days_between(rated.review.created_at, due);
+    let mut text = format!(
+        "Rated {} {}. Next check on {} (in {} day{}).",
+        rated.concept,
+        input.rating.label(),
+        local_date(due),
+        days,
+        if days == 1 { "" } else { "s" }
+    );
+    if input.rating == Rating::Again {
+        text.push_str(
+            " A failed check doesn't lower the level by itself: probe whether the gap is real, \
+             lower the level if it is, and add it to the note's open threads so a deep dive can follow.",
+        );
+    }
+    Ok(ToolOutcome::ok(text, Some(Change::Rated { rated })))
+}
+
 fn add_concept(
     library: &mut Library,
     session: &Session,
@@ -257,6 +307,24 @@ fn end_session(
     session: &Session,
     input: EndSessionInput,
 ) -> Result<ToolOutcome> {
+    // A known concept that was never rated would fall out of the schedule for good.
+    let unscheduled: Vec<String> = library
+        .session(session.id)?
+        .focus
+        .iter()
+        .map(|&id| library.concept(id))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|c| c.memory.is_none() && c.level >= Level::SCHEDULED_FROM)
+        .map(|c| format!("[{}] {} (level {})", c.id, c.name, c.level))
+        .collect();
+    if !unscheduled.is_empty() {
+        return Err(Error::Invalid(format!(
+            "not ended yet: rate these focus concepts with rate_review first, so they enter the \
+             schedule: {}. Then call end_session again.",
+            unscheduled.join(", ")
+        )));
+    }
     let ended = library.end_session(session.id, &input.note)?;
     let subject = library.subject(session.subject_id)?;
     let path = ended
@@ -439,6 +507,96 @@ mod tests {
                 .iter()
                 .any(|e| e.parent_id == closures && e.child_id == concept.id)
         );
+    }
+
+    #[test]
+    fn rate_review_schedules_a_focus_concept_once() {
+        let mut f = fixture();
+        let effects = f.effects;
+        let refused = call(
+            &mut f,
+            "rate_review",
+            json!({ "concept_id": effects, "rating": "good", "reason": "x" }),
+        );
+        assert!(
+            !refused.ok && refused.text.contains("level 0"),
+            "{}",
+            refused.text
+        );
+
+        f.library
+            .set_level(effects, Level::new(3).unwrap(), "taught", None)
+            .unwrap();
+        let outcome = call(
+            &mut f,
+            "rate_review",
+            json!({ "concept_id": effects, "rating": "again", "reason": "lost the cleanup order" }),
+        );
+        assert!(outcome.ok, "{}", outcome.text);
+        assert!(
+            outcome
+                .text
+                .starts_with("Rated Effects Again. Next check on ")
+        );
+        assert!(outcome.text.contains("probe whether the gap is real"));
+        let Some(Change::Rated { rated }) = outcome.change else {
+            panic!()
+        };
+        assert_eq!(rated.review.session_id, Some(f.session.id));
+
+        let twice = call(
+            &mut f,
+            "rate_review",
+            json!({ "concept_id": effects, "rating": "good", "reason": "x" }),
+        );
+        assert!(!twice.ok && twice.text.contains("already rated Again"));
+    }
+
+    #[test]
+    fn rate_review_is_for_focus_concepts_only() {
+        let mut f = fixture();
+        let closures = f.closures;
+        f.library
+            .set_level(closures, Level::new(3).unwrap(), "known", None)
+            .unwrap();
+        let outcome = call(
+            &mut f,
+            "rate_review",
+            json!({ "concept_id": closures, "rating": "good", "reason": "x" }),
+        );
+        assert!(!outcome.ok && outcome.text.contains("not in this session's focus"));
+        let effects = f.effects;
+        for rating in ["perfect", "Good"] {
+            let outcome = call(
+                &mut f,
+                "rate_review",
+                json!({ "concept_id": effects, "rating": rating, "reason": "x" }),
+            );
+            assert!(!outcome.ok, "{rating} should be refused");
+        }
+    }
+
+    #[test]
+    fn end_session_waits_until_known_concepts_are_scheduled() {
+        let mut f = fixture();
+        let effects = f.effects;
+        f.library
+            .set_level(effects, Level::new(2).unwrap(), "followed", None)
+            .unwrap();
+        let refused = call(&mut f, "end_session", json!({ "note": "Done." }));
+        assert!(!refused.ok);
+        assert!(
+            refused.text.contains("[2] Effects (level 2)"),
+            "{}",
+            refused.text
+        );
+
+        call(
+            &mut f,
+            "rate_review",
+            json!({ "concept_id": effects, "rating": "hard", "reason": "nudged" }),
+        );
+        assert!(call(&mut f, "end_session", json!({ "note": "Done." })).ok);
     }
 
     #[test]

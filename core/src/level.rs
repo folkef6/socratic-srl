@@ -17,6 +17,9 @@ impl Level {
     pub const MAX: Level = Level(5);
     /// The level an area aims for unless the learner sets another: "can do independently".
     pub const DEFAULT_TARGET: Level = Level(4);
+    /// The lowest level a concept is scheduled for checks at: "can follow along".
+    /// Below it there is no understanding yet to retain (design.md §6).
+    pub const SCHEDULED_FROM: Level = Level(2);
 
     pub fn new(value: u8) -> Result<Level> {
         if value <= Self::MAX.0 {

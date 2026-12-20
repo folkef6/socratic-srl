@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use socratic_srl_core::Level;
 use socratic_srl_core::library::{Library, ProposedConcept, Role, SessionKind};
 use socratic_srl_core::sidecar::SidecarCommand;
 use socratic_srl_core::tutor::{
     Change, ProposalAnswer, Tutor, TutorConfig, TutorEvent, TutorEvents,
 };
+use socratic_srl_core::{Level, Rating};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -137,6 +137,44 @@ async fn a_session_streams_stores_and_carries_out_tools() {
     }
     assert_eq!(turn(&mut events).await, "Edited.");
 
+    // Ending waits until the concept, now at level 3, is rated and so scheduled.
+    f.tutor
+        .send(
+            session.id,
+            r#"tool:end_session:{"note":"Covered closures."}"#,
+        )
+        .await
+        .unwrap();
+    assert!(
+        turn(&mut events)
+            .await
+            .starts_with("refused: not ended yet: rate these focus concepts")
+    );
+    let input = format!(
+        r#"{{"concept_id":{},"rating":"good","reason":"explained it cold"}}"#,
+        f.closures
+    );
+    f.tutor
+        .send(session.id, &format!("tool:rate_review:{input}"))
+        .await
+        .unwrap();
+    match next(&mut events).await {
+        TutorEvent::Change {
+            change: Change::Rated { rated },
+        } => {
+            assert_eq!(rated.concept, "Closures");
+            assert_eq!(rated.review.rating, Rating::Good);
+            assert!(rated.due_at.is_some());
+        }
+        other => panic!("expected a rating, got {other:?}"),
+    }
+    assert!(
+        turn(&mut events)
+            .await
+            .starts_with("ok: Rated Closures Good. Next check on ")
+    );
+    assert_eq!(f.tutor.view(session.id).unwrap().changes.len(), 2);
+
     // Ending: the note is written, the goodbye turn completes, then the session ends.
     f.tutor
         .send(
@@ -165,7 +203,7 @@ async fn a_session_streams_stores_and_carries_out_tools() {
         .iter()
         .map(|m| m.role)
         .collect();
-    assert_eq!(transcript.len(), 9);
+    assert_eq!(transcript.len(), 13);
     assert_eq!(transcript[0], Role::Assistant);
     assert_eq!(transcript[1], Role::User);
     assert_eq!(

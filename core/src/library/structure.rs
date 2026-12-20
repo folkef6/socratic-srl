@@ -9,6 +9,7 @@ use super::{Library, Prerequisite, clean_name, prerequisites, with_undo};
 use crate::error::{Error, Result};
 use crate::level::Level;
 use crate::notes::{join, parent};
+use crate::schedule::Memory;
 use crate::time::now_ms;
 
 /// The subject's own note, in the subject's folder.
@@ -50,7 +51,7 @@ pub struct Area {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Concept {
     pub id: i64,
     pub area_id: i64,
@@ -59,6 +60,11 @@ pub struct Concept {
     /// Claude; the concept's note holds everything else.
     pub scope: String,
     pub level: Level,
+    /// The concept's memory state, from its ratings. `None` until it is first rated.
+    pub memory: Option<Memory>,
+    /// The chance of passing a check on it when it was read, from 0 to 1. `None` while
+    /// it isn't scheduled.
+    pub recall: Option<f32>,
     /// When the concept is next due for a check. `None` while it isn't scheduled.
     pub due_at: Option<i64>,
     pub position: i64,
@@ -421,7 +427,7 @@ impl Library {
 const SUBJECT_COLUMNS: &str = "id, name, goal, note_path, created_at";
 const AREA_COLUMNS: &str = "id, subject_id, name, target_level, position, note_path, created_at";
 const CONCEPT_COLUMNS: &str =
-    "id, area_id, name, scope, level, due_at, position, note_path, created_at";
+    "id, area_id, name, scope, level, fsrs_state, due_at, position, note_path, created_at";
 
 fn subject_from_row(row: &Row) -> rusqlite::Result<Subject> {
     Ok(Subject {
@@ -446,16 +452,25 @@ fn area_from_row(row: &Row) -> rusqlite::Result<Area> {
 }
 
 fn concept_from_row(row: &Row) -> rusqlite::Result<Concept> {
+    let memory: Option<Memory> = match row.get::<_, Option<String>>(5)? {
+        Some(json) => Some(serde_json::from_str(&json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, e.into())
+        })?),
+        None => None,
+    };
+    let now = now_ms();
     Ok(Concept {
         id: row.get(0)?,
         area_id: row.get(1)?,
         name: row.get(2)?,
         scope: row.get(3)?,
         level: row.get(4)?,
-        due_at: row.get(5)?,
-        position: row.get(6)?,
-        note_path: row.get(7)?,
-        created_at: row.get(8)?,
+        recall: memory.map(|m| m.recall(now)),
+        memory,
+        due_at: row.get(6)?,
+        position: row.get(7)?,
+        note_path: row.get(8)?,
+        created_at: row.get(9)?,
     })
 }
 

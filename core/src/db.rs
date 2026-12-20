@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 const MIGRATIONS: &[&str] = &[
     include_str!("schema/001_initial.sql"),
     include_str!("schema/002_settings.sql"),
+    include_str!("schema/003_reviews.sql"),
 ];
 
 /// Opens (or creates) the database at `path` and applies any pending migrations.

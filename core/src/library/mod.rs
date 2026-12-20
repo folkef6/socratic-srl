@@ -1,5 +1,5 @@
-//! The learner's library: subjects, areas and concepts with their notes, prerequisites
-//! and levels.
+//! The learner's library: subjects, areas and concepts with their notes, prerequisites,
+//! levels and schedule, and the sessions that change them.
 //!
 //! Every change that touches both the notes folder and the database makes the notes
 //! change first, then the database change in one transaction. If the database refuses,
@@ -9,9 +9,11 @@
 mod levels;
 mod placement;
 mod prerequisites;
+mod reviews;
 mod sessions;
 mod settings;
 mod structure;
+mod today;
 
 use std::io;
 use std::path::Path;
@@ -25,9 +27,11 @@ use crate::notes::NotesDir;
 pub use levels::LevelChange;
 pub use placement::{AppliedStructure, ProposedArea, ProposedConcept, Structure};
 pub use prerequisites::Prerequisite;
+pub use reviews::{Rated, Review};
 pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
-pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings};
+pub use settings::{DEFAULT_MODEL, Effort, MAX_PER_DAY, MODELS, Settings};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
+pub use today::{SubjectChecks, SubjectProgress, Suggestion, SuggestionReason, Today};
 
 pub struct Library {
     conn: Connection,

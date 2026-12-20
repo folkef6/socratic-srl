@@ -1,6 +1,6 @@
 # Socratic SRL - Design Document
 
-Status: draft, pre-implementation. This is the base for future sessions. Update it as decisions change.
+Status: draft, being implemented (§15). This is the base for future sessions. Update it as decisions change.
 
 Working name: **Socratic SRL** (Socratic tutoring + spaced repetition learning).
 
@@ -124,7 +124,7 @@ Levels, level history, due dates, retention, ratings and the session index. Thes
 They meet in two places:
 
 - A failed check (rating *Again*) is a lapse in FSRS. It does not lower the level by itself, but Claude is told the check failed and is expected to probe and lower the level if the gap is real. A forgotten detail is not the same as a lost understanding.
-- A concept at level 0-1 has no retention state. It enters the schedule the first time it is rated, usually at the end of the deep dive that taught it, or after placement if you already knew it (level 2 or above).
+- A concept at level 0-1 has no retention state. It enters the schedule the first time it is rated, usually at the end of the deep dive that taught it, or at the end of placement if you already knew it (level 2 or above). The app refuses a rating below level 2, and refuses `end_session` while a focus concept at level 2 or above has never been rated, so a known concept can't silently fall out of the schedule.
 
 ## 7. Level changes
 
@@ -175,7 +175,17 @@ A session's rating for a concept reflects the **first, cold** question on it, si
 | Good | Solid and unprompted |
 | Easy | Solid, fast, and handled a twist or edge case |
 
-No same-day learning steps: a concept rated *Again* comes back the next day at the earliest. Your own FSRS parameters can be fitted once there are enough reviews, but at about 3 a day that takes months, so the default parameters are used until then.
+For a concept the learner meets for the first time in the session, there is no cold question to go by, so the rating is how well they held it at the end.
+
+No same-day learning steps: a concept rated *Again* comes back the next day at the earliest. Review days start at 04:00 local time, as in Dynamic Anki, so a session past midnight counts as the evening's. Your own FSRS parameters can be fitted once there are enough reviews, but at about 3 a day that takes months, so the default parameters are used until then.
+
+A concept's memory state follows from its ratings alone. Rating it moves the stored state on by one review; overriding a rating (only the latest of a concept, since later ones were given on the schedule it set) replays the history with the new rating. The `reviews` row keeps the tutor's rating as `proposed_rating` and the one that counts as `rating`.
+
+### 8.5 The daily budget
+
+`Library::today` decides the day's work. Due concepts (due before the end of today's review day) are offered for checks, least likely to be recalled first, up to the checks left in the budget: the budget counts concepts checked today plus those waiting in an unfinished check session. The rest wait. A check session's focus is chosen by the backend from this list (`Tutor::start_check`), not by the screen.
+
+Each subject also gets one suggested deep dive: a concept whose latest check failed, or else the first concept below its area's target whose prerequisites are at level 3 or above, in map order. Concepts in an unfinished session or deep-dived today are skipped. The deep-dive budget only changes what Home says; a deep dive can always be started from a subject's page.
 
 ### 8.4 Interrupted sessions
 
@@ -202,7 +212,8 @@ Write:
 - `add_concept(area_id, name, scope, prerequisite_ids)` - creates the database row and the note.
 - `end_session(note)` - saves the session note and ends the session. The conversation stops after that turn, so the goodbye still arrives.
 - `propose_structure(areas)` - placement only: areas, each with concepts (name, scope, prerequisites by name). The app checks it (names, duplicates, unknown prerequisites, cycles) and shows it to you in an editor. The call waits until you answer: *Save this map* applies your edited version (matching existing areas and concepts by name, adding the rest to the session's focus) and tells Claude the saved map and whether you changed it; *Ask for changes* sends your feedback back as the tool's answer, and Claude proposes again.
-- Not built yet: `rate_review(concept, rating, reason)`, once per concept per session, comes with scheduling (§15 step 4).
+- `rate_review(concept_id, rating, reason)` - rates a focus concept (again, hard, good, easy) and schedules its next check (§8.3). Once per concept per session, and only from level 2. An *Again* answer reminds Claude that a failed check doesn't lower the level by itself.
+- `end_session` is refused, with the list, while a focus concept at level 2 or above has never been rated (§6). A concept that was scheduled before and isn't reached in a check simply stays due.
 
 Concepts and areas are named by id: the map shows `[12] useEffect lifecycle`. A refused call (a concept from another subject, a level of 9, an empty reason) comes back to Claude as a tool error that explains what to do instead.
 
@@ -233,6 +244,7 @@ What Claude changes shows up live in a side panel of the session screen: level c
   - Rust → sidecar: `start` (system prompt, model, effort, notes folder, optional resume id, opening message), `user_message`, `tool_result` (call id, ok, text), `stop`.
   - Sidecar → Rust: `started` (the SDK's session id), `text_delta` (streamed text), `turn_complete` (the whole reply of a turn, text blocks around tool calls joined), `turn_failed`, `tool_call` (call id, name, input), `note_edited` (path, old and new text), `closed` (optional error).
   The full protocol is at the top of `sidecar/index.ts`. A session is one live `query()` whose `prompt` is an async queue the sidecar pushes your messages into. `includePartialMessages` gives the streamed text. The tutor speaks first: `start` carries an opening message from the app, marked "(App: ...)", which is not stored in the transcript.
+- **Scheduler.** `core/src/schedule.rs` wraps the `fsrs` crate: ratings, memory states, recall, and the review-day calendar. `core/src/library/reviews.rs` stores ratings and keeps each concept's state and due date in step with them; `core/src/library/today.rs` works out the day's checks and suggestions (§8.5).
 - **Rust side.** `core/src/sidecar.rs` runs the process and routes each session's messages to its own channel. `core/src/tutor/` builds the system prompt (`context.rs`, with the instructions in `instructions.md`), carries out tool calls (`tools.rs`), and runs each session (`mod.rs`): storing the transcript, applying tool calls, and reporting `TutorEvent`s for the session screen. `core/tests/fake_sidecar.mjs` speaks the protocol without Claude, for tests.
 - **Tauri side.** `src-tauri/src/lib.rs` holds the library and the tutor, exposes them as commands (subjects, maps, notes, starting, resuming, sending, ending, answering a proposal, and a `session_view` with everything the session screen needs), and forwards each session's `TutorEvent`s to the frontend as one `tutor-event` event. A `TutorEvent::Error` reports something that went wrong without stopping the turn (a reply that could not be stored, say); `turn_failed` and `closed` end the turn or the conversation.
 - **Frontend.** React in `src/`. `events.ts` listens once and keeps events per session until the session screen subscribes, so nothing is lost while it loads; the screen loads the stored session and then applies events, dropping repeats by id (`sessionState.ts`).
@@ -254,7 +266,8 @@ messages         id, session_id, role, content, created_at -- the full transcrip
 level_changes    id, concept_id, session_id (null = by hand), from_level, to_level,
                  reason, created_at
 reviews          id, concept_id, session_id, proposed_rating, rating, reason,
-                 stability_before, stability_after, created_at  -- kept for fitting FSRS later
+                 stability_before, stability_after, created_at  -- kept for fitting FSRS later;
+                                                                -- one per concept per session
 note_edits       id, session_id, note_path, diff, created_at    -- what Claude changed, for the summary
 settings         key, value                                     -- missing rows mean the default
 ```
@@ -266,7 +279,7 @@ settings         key, value                                     -- missing rows 
 - **Concept** - the concept note, level and its history with reasons, reviews, past sessions, next check. Start a deep dive.
 - **Session** - the chat (markdown, code blocks with highlighting, a monospace input for code answers), with the live side panel (§9). An *End session* button. Commands from the skill as buttons: *harder*, *easier*, *just tell me*.
 - **Session summary** - shown when a session ends (§8.2). Later reachable from the subject and concept pages, together with the full transcript.
-- **Settings** - the model and effort for sessions (built; stored in the `settings` table, read whenever a session starts or continues). Later: daily budget, desired retention, notes folder.
+- **Settings** - the model and effort for sessions, the desired retention, and the daily budget of checks and deep dives (built; stored in the `settings` table, read whenever a session starts or continues, or a rating is given). Later: notes folder.
 
 ## 13. Later
 
@@ -293,5 +306,5 @@ In order, each step usable before the next:
 1. Workspace, database, notes folder, and the core types with tests (subjects, areas, concepts, notes on disk, level changes). **Done:** `core/`. The full schema of §11 is in place; sessions, messages, reviews and note edits have tables but no code yet.
 2. The sidecar with a live session, the note tools limited to the notes folder, and the tool round trip to Rust. **Done:** `sidecar/`, `core/src/sidecar.rs`, `core/src/tutor/`. Tried in two live sessions from the terminal.
 3. Session screen: placement and deep dive, with the live side panel and the summary. **Done:** `src-tauri/`, `src/`. A home screen (unfinished sessions, subjects, a new subject starts a placement), a subject screen (areas, level bars, each concept's note, a deep dive per concept), the session screen (streamed markdown with highlighted code, a code input mode, *harder* / *easier* / *just tell me*, *End session*, unfinished sessions continuing when opened, the live side panel with the focus concepts grouped by area, level changes and note edits as diffs), the editor for proposed maps, the session note when a session ends, and a settings screen for the model and effort. The terminal example is gone.
-4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions.
+4. Scheduling: FSRS per concept, ratings, the daily budget, check sessions. **Done:** `core/src/schedule.rs`, `core/src/library/reviews.rs`, `core/src/library/today.rs`, the `rate_review` tool. Home is now *Today*: the day's checks within the budget, a suggested deep dive per subject, unfinished sessions, and each subject's progress. The subject screen shows each concept's recall and next check and starts a check of what is due; the session summary lists ratings, which you can change, level changes and the session note; settings hold the desired retention and the budget. The interface was restyled at the same time: one set of design tokens for light and dark, the Inter font bundled with the app. Not yet tried in a live session.
 5. Home, subject and concept screens.

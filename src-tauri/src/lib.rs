@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use socratic_srl_core::Rating;
 use socratic_srl_core::library::{
-    Library, MODELS, Message, Session, SessionKind, Settings, Subject, SubjectMap,
+    Library, MAX_PER_DAY, MODELS, Message, Rated, Session, SessionKind, Settings, Subject,
+    SubjectMap, Today,
 };
+use socratic_srl_core::schedule::RETENTION_RANGE;
 use socratic_srl_core::sidecar::SidecarCommand;
 use socratic_srl_core::tutor::{
     ProposalAnswer, SessionView, Tutor, TutorConfig, TutorEvent, TutorEvents,
@@ -113,6 +116,28 @@ async fn start_session(
     Ok(session)
 }
 
+/// Starts a check of what is due in a subject today, chosen by the backend within the
+/// daily budget.
+#[tauri::command]
+async fn start_check(app: AppHandle, d: State<'_, Desktop>, subject_id: i64) -> Cmd<Session> {
+    let (session, events) = d.tutor.start_check(subject_id).await.map_err(err)?;
+    forward(app, session.id, events);
+    Ok(session)
+}
+
+#[tauri::command]
+fn today(d: State<Desktop>) -> Cmd<Today> {
+    lock(&d.library).today().map_err(err)
+}
+
+/// Replaces the tutor's rating of a concept with the learner's.
+#[tauri::command]
+fn override_rating(d: State<Desktop>, review_id: i64, rating: Rating) -> Cmd<Rated> {
+    lock(&d.library)
+        .override_rating(review_id, rating)
+        .map_err(err)
+}
+
 #[tauri::command]
 async fn resume_session(app: AppHandle, d: State<'_, Desktop>, session_id: i64) -> Cmd<()> {
     let events = d.tutor.resume(session_id).await.map_err(err)?;
@@ -147,6 +172,10 @@ struct SettingsView {
     settings: Settings,
     /// The models to choose from: `{id, label}`.
     models: Vec<ModelOption>,
+    /// The desired retention allowed: `[lowest, highest]`.
+    retention_range: [f32; 2],
+    /// The most checks or deep dives a day.
+    max_per_day: u32,
 }
 
 #[derive(Serialize)]
@@ -163,6 +192,8 @@ fn settings(d: State<Desktop>) -> Cmd<SettingsView> {
             .iter()
             .map(|&(id, label)| ModelOption { id, label })
             .collect(),
+        retention_range: [*RETENTION_RANGE.start(), *RETENTION_RANGE.end()],
+        max_per_day: MAX_PER_DAY,
     })
 }
 
@@ -203,6 +234,9 @@ pub fn run() {
             read_note,
             unended_sessions,
             start_session,
+            start_check,
+            today,
+            override_rating,
             resume_session,
             send_message,
             request_end,

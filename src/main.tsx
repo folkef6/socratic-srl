@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 
 import { App } from "./App.tsx";
 import { startEventRouting } from "./events.ts";
+import "@fontsource-variable/inter";
 import "./App.css";
 
 void startEventRouting();

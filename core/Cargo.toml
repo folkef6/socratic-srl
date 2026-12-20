@@ -6,6 +6,7 @@ edition = "2024"
 
 [dependencies]
 chrono = "0.4.45"
+fsrs = "6.6.2"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

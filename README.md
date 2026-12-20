@@ -2,18 +2,19 @@
 
 A desktop app for learning to understand a subject, not just remember its facts: Socratic tutoring sessions with Claude, a map of your level per concept, notes that last between sessions, and spaced repetition that brings concepts back for checks. Design: [docs/design.md](docs/design.md).
 
-Status: early. Placement and deep-dive sessions work in the app, with the live side panel. Scheduling and check sessions are next (design.md §15).
+Status: early. Placement, deep-dive and check sessions work in the app, with the live side panel, and concepts are scheduled for checks with FSRS within a daily budget. Fuller home, subject and concept screens are next (design.md §15).
 
 ## Layout
 
 - `core/` - the Rust library everything else builds on. Testable without Tauri.
   - `db.rs` and `schema/` - the SQLite database and its migrations.
   - `notes.rs` - the notes folder: file names, safe paths, the trash.
-  - `library/` - subjects, areas and concepts with their notes, prerequisites, levels and sessions, keeping the database and the notes folder in step.
+  - `library/` - subjects, areas and concepts with their notes, prerequisites, levels, ratings and sessions, keeping the database and the notes folder in step, and the day's work within the budget (`today.rs`).
+  - `schedule.rs` - FSRS scheduling: ratings, memory states, recall, and review days that start at 04:00.
   - `sidecar.rs` - runs the Node sidecar and routes its messages to sessions.
   - `tutor/` - running sessions: the tutor's instructions, the context it is given, its tools.
 - `src-tauri/` - the desktop app: Tauri commands over the core library, and tutor events forwarded to the frontend.
-- `src/` - the React frontend: home, subject and session screens, and the editor for proposed maps.
+- `src/` - the React frontend: today, subject, session and settings screens, the session summary, and the editor for proposed maps. `ui.tsx` holds the shared pieces; `App.css` the design tokens and styles.
 - `sidecar/` - the Node process that runs Claude through the Agent SDK, on your Claude subscription.
 - `docs/` - the design.
 

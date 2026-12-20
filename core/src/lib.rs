@@ -1,5 +1,5 @@
 //! The core of Socratic SRL: subjects, areas and concepts, their markdown notes, levels,
-//! and (later) scheduling and sessions. Everything here is testable without Tauri.
+//! scheduling, and the tutoring sessions that use them. Everything here is testable without Tauri.
 //!
 //! State is split between two places, and every piece of information lives in exactly
 //! one of them (design.md §3):
@@ -11,6 +11,7 @@ pub mod error;
 pub mod level;
 pub mod library;
 pub mod notes;
+pub mod schedule;
 pub mod sidecar;
 mod time;
 pub mod tutor;
@@ -21,3 +22,4 @@ pub use library::{
     Area, AreaMap, Concept, LevelChange, Library, Prerequisite, Subject, SubjectMap,
 };
 pub use notes::NotesDir;
+pub use schedule::Rating;

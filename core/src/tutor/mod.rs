@@ -98,7 +98,7 @@ pub struct SessionView {
     /// The areas the focus concepts belong to, in the map's order.
     pub areas: Vec<Area>,
     pub messages: Vec<Message>,
-    /// The level changes made in the session so far.
+    /// The level changes and ratings made in the session so far, in order.
     pub changes: Vec<Change>,
     pub note_edits: Vec<NoteEdit>,
     /// The session note, once the session has ended.
@@ -154,6 +154,17 @@ impl Tutor {
             .launch(&session, system, notes_dir, None, context::OPENING)
             .await?;
         Ok((session, events))
+    }
+
+    /// Starts a check of what is due in a subject today, within the daily budget.
+    pub async fn start_check(&self, subject_id: i64) -> Result<(Session, TutorEvents)> {
+        let focus = lock(&self.library).check_focus(subject_id)?;
+        if focus.is_empty() {
+            return Err(Error::Invalid(
+                "nothing in this subject is due for a check within today's budget".into(),
+            ));
+        }
+        self.start(subject_id, SessionKind::Check, &focus).await
     }
 
     /// Continues a session that hasn't ended, after the app closed or the conversation
@@ -290,11 +301,19 @@ impl Tutor {
             }
         }
         areas.sort_by_key(|area| area.position);
-        let changes = library
+        let mut changes: Vec<(i64, Change)> = library
             .level_changes_in_session(session_id)?
             .into_iter()
-            .map(|(change, concept)| Change::LevelChanged { change, concept })
+            .map(|(change, concept)| (change.created_at, Change::LevelChanged { change, concept }))
             .collect();
+        changes.extend(
+            library
+                .reviews_in_session(session_id)?
+                .into_iter()
+                .map(|rated| (rated.review.created_at, Change::Rated { rated })),
+        );
+        changes.sort_by_key(|(at, _)| *at);
+        let changes = changes.into_iter().map(|(_, change)| change).collect();
         let note = match &session.note_path {
             Some(path) => Some(library.notes().read(path)?),
             None => None,
