@@ -8,6 +8,7 @@ import {
   greeting,
   KIND_LABELS,
   plural,
+  SCHEDULED_FROM,
   type DueDay,
   type Session,
   type SubjectChecks,
@@ -114,7 +115,7 @@ export function Home({ today, go }: { today: Today | null; go: Go }) {
           </Card>
 
           <Card title="All subjects">
-            <SubjectTable subjects={today.subjects} go={go} />
+            <SubjectTable subjects={today.subjects} disabled={starting} onCheck={startCheck} go={go} />
           </Card>
         </>
       )}
@@ -197,7 +198,27 @@ function Week({ days, go }: { days: DueDay[]; go: Go }) {
   );
 }
 
-function SubjectTable({ subjects, go }: { subjects: SubjectProgress[]; go: Go }) {
+/** What a subject's Check button would do, or why it can't. */
+function checkTitle(progress: SubjectProgress): string {
+  if (!progress.levels.some((level) => level >= SCHEDULED_FROM)) {
+    return `Nothing to check yet: checks start once a concept reaches level ${SCHEDULED_FROM}`;
+  }
+  return progress.due > 0
+    ? "Check the concepts due today"
+    : "Nothing is due: check the 3 concepts you're least likely to remember now";
+}
+
+function SubjectTable({
+  subjects,
+  disabled,
+  onCheck,
+  go,
+}: {
+  subjects: SubjectProgress[];
+  disabled: boolean;
+  onCheck: (subjectId: number) => void;
+  go: Go;
+}) {
   return (
     <div className="table-scroll">
       <table className="subject-table">
@@ -209,6 +230,9 @@ function SubjectTable({ subjects, go }: { subjects: SubjectProgress[]; go: Go })
               Average
             </th>
             <th scope="col">Next check</th>
+            <th scope="col">
+              <span className="visually-hidden">Start a check</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -236,6 +260,17 @@ function SubjectTable({ subjects, go }: { subjects: SubjectProgress[]; go: Go })
                 <td className="num average">{average === null ? "-" : average.toFixed(1)}</td>
                 <td>
                   <SubjectDue progress={progress} />
+                </td>
+                <td className="action">
+                  {levels.length > 0 && (
+                    <button
+                      disabled={disabled || !levels.some((level) => level >= SCHEDULED_FROM)}
+                      title={checkTitle(progress)}
+                      onClick={() => onCheck(subject.id)}
+                    >
+                      Check
+                    </button>
+                  )}
                 </td>
               </tr>
             );

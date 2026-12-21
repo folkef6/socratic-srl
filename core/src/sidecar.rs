@@ -41,6 +41,10 @@ pub enum ToSidecar {
         ok: bool,
         text: String,
     },
+    /// Stops the tutor's turn under way, if there is one, and keeps the session.
+    Interrupt {
+        session: i64,
+    },
     Stop {
         session: i64,
     },
@@ -59,6 +63,11 @@ pub enum FromSidecar {
         text: String,
     },
     TurnComplete {
+        session: i64,
+        text: String,
+    },
+    /// The learner stopped the turn. `text` is what the tutor wrote before it stopped.
+    TurnInterrupted {
         session: i64,
         text: String,
     },
@@ -92,6 +101,7 @@ impl FromSidecar {
             FromSidecar::Started { session, .. }
             | FromSidecar::TextDelta { session, .. }
             | FromSidecar::TurnComplete { session, .. }
+            | FromSidecar::TurnInterrupted { session, .. }
             | FromSidecar::TurnFailed { session, .. }
             | FromSidecar::ToolCall { session, .. }
             | FromSidecar::NoteEdited { session, .. }

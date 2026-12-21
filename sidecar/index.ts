@@ -9,12 +9,14 @@
 //    "notes_dir":"/abs/subject/folder","resume":null|"<sdk session id>","opening":"..."}
 //   {"type":"user_message","session":1,"text":"..."}
 //   {"type":"tool_result","call":"<id>","ok":true,"text":"..."}
+//   {"type":"interrupt","session":1}                         stop the tutor's turn, keep the session
 //   {"type":"stop","session":1}
 //
 // Sidecar → Rust:
 //   {"type":"started","session":1,"sdk_session_id":"..."}
 //   {"type":"text_delta","session":1,"text":"..."}          the tutor's reply as it streams
 //   {"type":"turn_complete","session":1,"text":"..."}       the whole reply of one turn
+//   {"type":"turn_interrupted","session":1,"text":"..."}    the learner stopped the turn; what it wrote
 //   {"type":"turn_failed","session":1,"error":"..."}
 //   {"type":"tool_call","session":1,"call":"<id>","name":"set_level","input":{...}}
 //   {"type":"note_edited","session":1,"path":"/abs","old_string":"...","new_string":"..."}
@@ -53,6 +55,7 @@ type Incoming =
     }
   | { type: "user_message"; session: number; text: string }
   | { type: "tool_result"; call: string; ok: boolean; text: string }
+  | { type: "interrupt"; session: number }
   | { type: "stop"; session: number };
 
 function send(message: object) {
@@ -97,7 +100,14 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-type Session = { inbox: Inbox; query: Query };
+type Session = {
+  inbox: Inbox;
+  query: Query;
+  /** Whether the tutor's turn is under way: from a message to the turn's result. */
+  busy: boolean;
+  /** Whether the learner stopped the turn under way, so its result is no failure. */
+  interrupted: boolean;
+};
 const sessions = new Map<number, Session>();
 
 /** Tool calls waiting for Rust's answer, by call id. */
@@ -177,28 +187,29 @@ function start(req: Extract<Incoming, { type: "start" }>) {
       env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "socratic-srl/0.1.0" },
     },
   });
-  sessions.set(req.session, { inbox, query: q });
-  void run(req.session, q);
+  const session: Session = { inbox, query: q, busy: true, interrupted: false };
+  sessions.set(req.session, session);
+  void run(req.session, session);
 }
 
 /** Forwards one session's SDK messages to Rust until its query ends. */
-async function run(session: number, q: Query) {
+async function run(id: number, session: Session) {
   let parts: string[] = [];
   let error: string | null = null;
   try {
-    for await (const message of q) {
-      parts = handle(session, message, parts);
+    for await (const message of session.query) {
+      parts = handle(id, session, message, parts);
     }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   } finally {
-    sessions.delete(session);
-    send({ type: "closed", session, error });
+    sessions.delete(id);
+    send({ type: "closed", session: id, error });
   }
 }
 
 /** Handles one SDK message, given the text of the turn so far, and returns it updated. */
-function handle(session: number, message: SDKMessage, parts: string[]): string[] {
+function handle(session: number, state: Session, message: SDKMessage, parts: string[]): string[] {
   switch (message.type) {
     case "system":
       if (message.subtype === "init") {
@@ -224,7 +235,13 @@ function handle(session: number, message: SDKMessage, parts: string[]): string[]
       return [...parts, ...texts.filter((text) => text.trim() !== "")];
     }
     case "result":
-      if (message.subtype === "success") {
+      state.busy = false;
+      if (state.interrupted) {
+        // An interrupt ends the turn with an error result. The text written so far
+        // arrived as an assistant message first, and Claude is told it was stopped.
+        state.interrupted = false;
+        send({ type: "turn_interrupted", session, text: parts.join("\n\n") });
+      } else if (message.subtype === "success") {
         send({ type: "turn_complete", session, text: parts.join("\n\n") });
       } else {
         send({ type: "turn_failed", session, error: message.errors.join("; ") || message.subtype });
@@ -253,14 +270,29 @@ function dispatch(line: string) {
       break;
     case "user_message": {
       const session = sessions.get(req.session);
-      if (session) session.inbox.push(req.text);
-      else send({ type: "closed", session: req.session, error: "the session is not running" });
+      if (session) {
+        session.busy = true;
+        session.inbox.push(req.text);
+      } else send({ type: "closed", session: req.session, error: "the session is not running" });
       break;
     }
     case "tool_result":
       pendingCalls.get(req.call)?.({ ok: req.ok, text: req.text });
       pendingCalls.delete(req.call);
       break;
+    case "interrupt": {
+      // Only a turn under way can be stopped: one that just ended has nothing to stop,
+      // and marking it would wrongly mark the next turn.
+      const session = sessions.get(req.session);
+      if (session?.busy && !session.interrupted) {
+        session.interrupted = true;
+        session.query.interrupt().catch((err) => {
+          session.interrupted = false;
+          console.error(`interrupt failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+      break;
+    }
     case "stop": {
       const session = sessions.get(req.session);
       session?.inbox.close();

@@ -114,6 +114,7 @@ export type ProposalAnswer =
 export type TutorEvent =
   | { type: "text_delta"; text: string }
   | { type: "turn_complete"; message: Message | null }
+  | { type: "interrupted"; message: Message | null }
   | { type: "turn_failed"; error: string }
   | { type: "error"; error: string }
   | { type: "change"; change: Change }
@@ -197,6 +198,7 @@ export const api = {
   resumeSession: (sessionId: number) => invoke<void>("resume_session", { sessionId }),
   sendMessage: (sessionId: number, text: string) => invoke<Message>("send_message", { sessionId, text }),
   requestEnd: (sessionId: number) => invoke<Message>("request_end", { sessionId }),
+  interruptSession: (sessionId: number) => invoke<void>("interrupt_session", { sessionId }),
   answerProposal: (sessionId: number, answer: ProposalAnswer) =>
     invoke<void>("answer_proposal", { sessionId, answer }),
   sessionView: (sessionId: number) => invoke<SessionView>("session_view", { sessionId }),
@@ -221,6 +223,9 @@ export const RATINGS: { value: Rating; label: string; meaning: string }[] = [
 ];
 
 export const ratingLabel = (rating: Rating) => RATINGS.find((r) => r.value === rating)?.label ?? rating;
+
+/** The lowest level a concept is checked and scheduled at (`Level::SCHEDULED_FROM`). */
+export const SCHEDULED_FROM = 2;
 
 /** What each level means, as the tutor uses it (core/src/level.rs). */
 export const LEVEL_MEANINGS = [

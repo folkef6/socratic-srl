@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type KeyboardEvent } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import {
   api,
@@ -87,6 +96,25 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
       () => api.resumeSession(sessionId),
       () => dispatch({ type: "resumed" }),
     );
+  // The tutor's turn can be stopped while it writes, thinks or uses tools, but not while
+  // it waits for the learner to answer a proposed map.
+  const canStop = status === "running" && state.tutorTurn && !state.proposal && !state.stopping;
+  const stop = useCallback(() => {
+    dispatch({ type: "stopping" });
+    api.interruptSession(sessionId).catch((e) => dispatch({ type: "failed", error: errorText(e) }));
+  }, [sessionId]);
+  useEffect(() => {
+    if (!canStop) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        stop();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canStop, stop]);
+
   const answer = async (answer: ProposalAnswer) => {
     // Errors go back to the editor, which shows them next to the map being edited.
     await api.answerProposal(sessionId, answer);
@@ -145,6 +173,7 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
               messages={state.messages}
               streaming={state.streaming}
               thinking={state.tutorTurn}
+              stoppedAfter={state.stoppedAfter}
               hint={status === "running" && view.session.kind !== "placement"}
             />
           )}
@@ -167,7 +196,14 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
               </button>
             </div>
           )}
-          {status === "running" && <Composer disabled={!canType} onSend={send} />}
+          {status === "running" && (
+            <Composer
+              disabled={!canType}
+              onSend={send}
+              onStop={state.tutorTurn && !state.proposal ? stop : null}
+              stopping={state.stopping}
+            />
+          )}
           {state.proposal && (
             <ProposalEditor subjectId={view.subject.id} proposal={state.proposal} onAnswer={answer} />
           )}
@@ -237,11 +273,13 @@ function Transcript({
   messages,
   streaming,
   thinking,
+  stoppedAfter,
   hint,
 }: {
   messages: Message[];
   streaming: string;
   thinking: boolean;
+  stoppedAfter: number | null;
   hint: boolean;
 }) {
   const end = useRef<HTMLDivElement>(null);
@@ -264,28 +302,29 @@ function Transcript({
     >
       <div className="transcript-inner">
         {hint && <p className="app-message">Answer from memory first. Ask for a hint any time.</p>}
-        {messages.map((message) =>
-          isAppMessage(message) ? (
-            <p key={message.id} className="app-message">
-              {message.content.includes("end the session") ? "You asked to end the session." : message.content}
-            </p>
-          ) : (
-            <MessageView key={message.id} role={message.role} text={message.content} />
-          ),
-        )}
-        {streaming ? (
-          <MessageView role="assistant" text={streaming} />
-        ) : (
-          thinking && (
-            <div className="message assistant">
-              <Avatar role="assistant" />
-              <p className="thinking" aria-label="The tutor is thinking">
-                <span />
-                <span />
-                <span />
+        {messages.map((message) => (
+          <Fragment key={message.id}>
+            {isAppMessage(message) ? (
+              <p className="app-message">
+                {message.content.includes("end the session") ? "You asked to end the session." : message.content}
               </p>
-            </div>
-          )
+            ) : (
+              <MessageView role={message.role} text={message.content} />
+            )}
+            {message.id === stoppedAfter && <p className="app-message">You stopped the tutor.</p>}
+          </Fragment>
+        ))}
+        {streaming && <MessageView role="assistant" text={streaming} />}
+        {/* For the whole turn: also after the text, while the tutor uses tools. */}
+        {thinking && (
+          <div className={`message assistant${streaming ? " continued" : ""}`}>
+            <Avatar role="assistant" />
+            <p className="thinking" role="status" aria-label="The tutor is working. Press Escape to stop it.">
+              <span />
+              <span />
+              <span />
+            </p>
+          </div>
         )}
       </div>
       <div ref={end} />
@@ -312,14 +351,21 @@ function Avatar({ role }: { role: Message["role"] }) {
   );
 }
 
-const QUICK = [
-  { label: "Harder", text: "harder" },
-  { label: "Easier", text: "easier" },
-  { label: "Just tell me", text: "just tell me" },
-];
-
-/** The learner's input. Enter sends; in code mode Enter is a new line and Ctrl+Enter sends. */
-function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: string) => void }) {
+/**
+ * The learner's input. Enter sends; in code mode Enter is a new line and Ctrl+Enter sends.
+ * During the tutor's turn the learner can write ahead, and Send becomes Stop.
+ */
+function Composer({
+  disabled,
+  onSend,
+  onStop,
+  stopping,
+}: {
+  disabled: boolean;
+  onSend: (text: string) => void;
+  onStop: (() => void) | null;
+  stopping: boolean;
+}) {
   const [text, setText] = useState("");
   const [code, setCode] = useState(false);
 
@@ -352,19 +398,21 @@ function Composer({ disabled, onSend }: { disabled: boolean; onSend: (text: stri
           autoFocus
         />
         <div className="composer-bar">
-          {QUICK.map((q) => (
-            <button key={q.text} className="pill" disabled={disabled} onClick={() => onSend(q.text)}>
-              {q.label}
-            </button>
-          ))}
           <span className="spacer" />
           <label className="toggle">
             <input type="checkbox" checked={code} onChange={(e) => setCode(e.target.checked)} />
             <span>Code</span>
           </label>
-          <button className="primary send" disabled={disabled || !text.trim()} onClick={submit} aria-label="Send">
-            Send
-          </button>
+          {onStop ? (
+            <button className="send" onClick={onStop} disabled={stopping} title="Stop the tutor (Esc)">
+              {stopping ? "Stopping…" : "Stop"}
+              {!stopping && <kbd>Esc</kbd>}
+            </button>
+          ) : (
+            <button className="primary send" disabled={disabled || !text.trim()} onClick={submit}>
+              Send
+            </button>
+          )}
         </div>
       </div>
     </div>

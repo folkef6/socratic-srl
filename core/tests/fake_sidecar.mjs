@@ -2,6 +2,7 @@
 // so the Rust side can be tested end to end. Scripted by the learner's messages:
 //   "tool:<name>:<json input>"  calls a tool and replies with its result
 //   "edit:<path>"               reports a note edit at <path>, relative to the notes folder
+//   "slow:<text>"               writes <text>, then keeps the turn going until interrupted
 //   anything else               is echoed back
 // A start with resume "broken" fails the way an unresumable conversation would.
 
@@ -10,6 +11,8 @@ import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const notesDirs = new Map();
 const pendingCalls = new Map();
+/** Sessions whose turn is under way, with the text written so far. */
+const slow = new Map();
 let nextCall = 0;
 
 function reply(session, text) {
@@ -38,6 +41,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         const call = String(nextCall++);
         pendingCalls.set(call, session);
         send({ type: "tool_call", session, call, name, input: JSON.parse(rest.join(":")) });
+      } else if (text.startsWith("slow:")) {
+        slow.set(session, text.slice(5));
+        send({ type: "text_delta", session, text: text.slice(5) });
       } else if (text.startsWith("edit:")) {
         const path = `${notesDirs.get(session)}/${text.slice(5)}`;
         send({ type: "note_edited", session, path, old_string: "a", new_string: "b" });
@@ -53,6 +59,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       reply(session, `${req.ok ? "ok" : "refused"}: ${req.text}`);
       break;
     }
+    case "interrupt":
+      // Like the real sidecar, only a turn under way is stopped.
+      if (slow.has(req.session)) {
+        send({ type: "turn_interrupted", session: req.session, text: slow.get(req.session) });
+        slow.delete(req.session);
+      }
+      break;
     case "stop":
       send({ type: "closed", session: req.session, error: null });
       break;

@@ -151,6 +151,12 @@ async fn request_end(d: State<'_, Desktop>, session_id: i64) -> Cmd<Message> {
     d.tutor.request_end(session_id).await.map_err(err)
 }
 
+/// Stops the tutor's turn under way; the session carries on (Tutor::interrupt).
+#[tauri::command]
+async fn interrupt_session(d: State<'_, Desktop>, session_id: i64) -> Cmd<()> {
+    d.tutor.interrupt(session_id).await.map_err(err)
+}
+
 #[tauri::command]
 async fn answer_proposal(
     d: State<'_, Desktop>,
@@ -233,6 +239,7 @@ pub fn run() {
             resume_session,
             send_message,
             request_end,
+            interrupt_session,
             settings,
             save_settings,
             answer_proposal,

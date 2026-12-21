@@ -324,18 +324,6 @@ button.link.danger {
   color: var(--red);
 }
 
-button.pill {
-  min-height: 30px;
-  border-radius: 999px;
-  padding: 0 12px;
-  font-size: 0.86rem;
-  color: var(--muted);
-}
-
-button.pill:hover:not(:disabled) {
-  color: var(--text);
-}
-
 .icon-button {
   width: 44px;
   min-height: 44px;
@@ -972,6 +960,26 @@ label .muted {
   width: 90px;
 }
 
+.subject-table .action {
+  width: 1%;
+  padding-right: 0;
+  text-align: right;
+}
+
+.subject-table .action button {
+  min-height: 34px;
+  padding: 0 14px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .subject-table .average {
   font-family: var(--display);
   font-weight: 600;
@@ -1395,6 +1403,16 @@ label .muted {
   background: var(--bg);
 }
 
+/* Dots under text the tutor already wrote: in line with it, without a second avatar. */
+.message.continued {
+  margin-top: -14px;
+}
+
+.message.continued .avatar {
+  visibility: hidden;
+  height: 0;
+}
+
 .thinking {
   display: flex;
   gap: 5px;
@@ -1491,6 +1509,16 @@ label .muted {
 .composer .send {
   min-height: 34px;
   padding: 0 14px;
+  gap: 8px;
+}
+
+.composer .send kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 0.72rem;
+  color: var(--muted);
 }
 
 /* Session summary */

@@ -92,6 +92,9 @@ pub struct DueConcept {
 /// How many review days the overview's schedule shows.
 pub const WEEK: u64 = 7;
 
+/// How many concepts a check covers when the learner asks for one with nothing due.
+pub const EXTRA_CHECK: usize = 3;
+
 /// The level a prerequisite needs before a concept built on it is suggested: "can do
 /// with help". Prerequisites only order suggestions (design.md §13).
 const PREREQUISITE_READY: u8 = 3;
@@ -101,16 +104,30 @@ impl Library {
         self.today_at(now_ms())
     }
 
-    /// The concepts a check session in a subject would cover: its share of
-    /// [`Today::checks`]. Empty when nothing is due.
+    /// The concepts a check session in a subject covers: its share of
+    /// [`Today::checks`]. When nothing is due, a check can still be had: it covers the
+    /// [`EXTRA_CHECK`] concepts the learner is least likely to recall now, from those at
+    /// [`Level::SCHEDULED_FROM`] or above. Empty when there is nothing learned to check.
     pub fn check_focus(&self, subject_id: i64) -> Result<Vec<i64>> {
-        Ok(self
+        let due = self
             .today()?
             .checks
             .into_iter()
             .find(|checks| checks.subject.id == subject_id)
-            .map(|checks| checks.concepts.iter().map(|c| c.id).collect())
-            .unwrap_or_default())
+            .map(|checks| checks.concepts.iter().map(|c| c.id).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if !due.is_empty() {
+            return Ok(due);
+        }
+
+        let busy = self.concepts_in_unended_sessions()?;
+        let map = self.subject_map(subject_id)?;
+        let mut learned: Vec<&Concept> = concepts_of(&map)
+            .filter(|c| c.level >= Level::SCHEDULED_FROM && !busy.contains(&c.id))
+            .collect();
+        // A concept never rated has no recall yet and comes first: it should be scheduled.
+        learned.sort_by(|a, b| recall(a).total_cmp(&recall(b)).then(a.id.cmp(&b.id)));
+        Ok(learned.iter().take(EXTRA_CHECK).map(|c| c.id).collect())
     }
 
     pub(crate) fn today_at(&self, now: i64) -> Result<Today> {
@@ -234,7 +251,7 @@ fn concepts_of(map: &SubjectMap) -> impl Iterator<Item = &Concept> {
     map.areas.iter().flat_map(|a| &a.concepts)
 }
 
-/// A scheduled concept's recall; 0 for one that isn't, which never happens for a due one.
+/// A concept's recall; 0 for one that isn't scheduled, so it sorts first.
 fn recall(concept: &Concept) -> f32 {
     concept.recall.unwrap_or(0.0)
 }
@@ -428,6 +445,36 @@ mod tests {
         assert!(offered.windows(2).all(|w| w[0].recall <= w[1].recall));
         assert_eq!(today.subjects[0].due, 5);
         assert_eq!(f.library.check_focus(f.subject).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn with_nothing_due_a_check_takes_the_weakest_learned_concepts() {
+        let mut f = fixture(5);
+        let now = now_ms();
+        // Rated at different times, so recall differs: the oldest rating is the weakest.
+        for (i, &id) in f.concepts.iter().enumerate() {
+            f.library
+                .rate_concept_at(id, None, Rating::Good, "x", now - (i as i64 + 1) * DAY)
+                .unwrap();
+        }
+        f.library
+            .set_level(f.concepts[0], Level::new(1).unwrap(), "forgot", None)
+            .unwrap();
+        assert!(f.library.today().unwrap().checks.is_empty());
+
+        let focus = f.library.check_focus(f.subject).unwrap();
+        assert_eq!(focus, vec![f.concepts[4], f.concepts[3], f.concepts[2]]);
+    }
+
+    #[test]
+    fn nothing_learned_means_nothing_to_check() {
+        let mut f = fixture(2);
+        for &id in &f.concepts {
+            f.library
+                .set_level(id, Level::new(1).unwrap(), "unsure", None)
+                .unwrap();
+        }
+        assert!(f.library.check_focus(f.subject).unwrap().is_empty());
     }
 
     #[test]

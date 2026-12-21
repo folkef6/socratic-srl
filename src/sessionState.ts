@@ -18,6 +18,10 @@ export type SessionState = {
   streaming: string;
   /** Whether it is the tutor's turn: writing, thinking, or using tools. */
   tutorTurn: boolean;
+  /** Whether the learner asked to stop the tutor's turn, and it hasn't stopped yet. */
+  stopping: boolean;
+  /** The message after which the learner stopped the tutor, until they answer. Not stored. */
+  stoppedAfter: number | null;
   focus: Concept[];
   /** What the tutor changed, oldest first. */
   activity: ActivityItem[];
@@ -35,6 +39,7 @@ export type Action =
   | { type: "event"; event: TutorEvent }
   | { type: "sent"; message: Message }
   | { type: "waiting" }
+  | { type: "stopping" }
   | { type: "resumed" }
   | { type: "proposal_answered" }
   | { type: "failed"; error: string }
@@ -45,6 +50,8 @@ export const initialState: SessionState = {
   messages: [],
   streaming: "",
   tutorTurn: false,
+  stopping: false,
+  stoppedAfter: null,
   focus: [],
   activity: [],
   proposal: null,
@@ -82,15 +89,23 @@ export function reduce(state: SessionState, action: Action): SessionState {
         status: statusOf(action.view.session, state.status === "running" || action.view.running),
       };
     case "sent":
-      return { ...state, messages: addMessage(state.messages, action.message), tutorTurn: true, error: null };
+      return {
+        ...state,
+        messages: addMessage(state.messages, action.message),
+        tutorTurn: true,
+        stoppedAfter: null,
+        error: null,
+      };
     case "waiting":
       return { ...state, tutorTurn: true, error: null };
+    case "stopping":
+      return { ...state, stopping: true };
     case "resumed":
       return { ...state, status: "running", tutorTurn: true, stoppedReason: null, error: null };
     case "proposal_answered":
       return { ...state, proposal: null, tutorTurn: true, error: null };
     case "failed":
-      return { ...state, tutorTurn: false, error: action.error };
+      return { ...state, tutorTurn: false, stopping: false, error: action.error };
     case "dismiss_error":
       return { ...state, error: null };
     case "event":
@@ -108,9 +123,21 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
         messages: event.message ? addMessage(state.messages, event.message) : state.messages,
         streaming: "",
         tutorTurn: false,
+        stopping: false,
       };
+    case "interrupted": {
+      const messages = event.message ? addMessage(state.messages, event.message) : state.messages;
+      return {
+        ...state,
+        messages,
+        stoppedAfter: messages.at(-1)?.id ?? null,
+        streaming: "",
+        tutorTurn: false,
+        stopping: false,
+      };
+    }
     case "turn_failed":
-      return { ...state, streaming: "", tutorTurn: false, error: event.error };
+      return { ...state, streaming: "", tutorTurn: false, stopping: false, error: event.error };
     case "error":
       return { ...state, error: event.error };
     case "change": {
@@ -128,7 +155,7 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
     case "proposal":
       return { ...state, proposal: event.structure, streaming: "", tutorTurn: false };
     case "ended":
-      return { ...state, status: "ended", streaming: "", tutorTurn: false, proposal: null };
+      return { ...state, status: "ended", streaming: "", tutorTurn: false, stopping: false, proposal: null };
     case "closed":
       // The conversation also closes after a session ends; that is no breakdown.
       if (state.status === "ended") return state;
@@ -138,6 +165,7 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
         stoppedReason: event.error,
         streaming: "",
         tutorTurn: false,
+        stopping: false,
         proposal: null,
       };
   }

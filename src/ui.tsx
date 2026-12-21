@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 
-import { daysFromToday, formatDue, LEVEL_MEANINGS, percent, ratingLabel, RATINGS, type Concept, type Rating } from "./api.ts";
+import { daysFromToday, formatDue, LEVEL_MEANINGS, percent, ratingLabel, RATINGS, SCHEDULED_FROM, type Concept, type Rating } from "./api.ts";
 
 /** A question mark in a circle: the tutor asks before it tells. */
 export function Logo() {
@@ -125,7 +125,7 @@ export function LevelBar({ level, target }: { level: number; target?: number }) 
 /** When a concept is next checked: "Today" stands out; unscheduled ones say why. */
 export function NextCheck({ concept }: { concept: Concept }) {
   if (concept.due_at === null) {
-    return <span className="next-check none">{concept.level < 2 ? "Not learned yet" : "Not checked yet"}</span>;
+    return <span className="next-check none">{concept.level < SCHEDULED_FROM ? "Not learned yet" : "Not checked yet"}</span>;
   }
   if (daysFromToday(concept.due_at) <= 0) return <span className="next-check today">Today</span>;
   return <span className="next-check">{formatDue(concept.due_at)}</span>;

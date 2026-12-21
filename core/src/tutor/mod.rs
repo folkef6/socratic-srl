@@ -46,6 +46,11 @@ pub enum TutorEvent {
     TurnComplete {
         message: Option<Message>,
     },
+    /// The learner stopped the tutor's turn ([`Tutor::interrupt`]) and can answer.
+    /// `message` is what the tutor wrote before it stopped, stored, or `None`.
+    Interrupted {
+        message: Option<Message>,
+    },
     /// The tutor's turn ended in an error. The learner can answer or try again.
     TurnFailed {
         error: String,
@@ -154,12 +159,15 @@ impl Tutor {
         Ok((session, events))
     }
 
-    /// Starts a check of everything due in a subject today.
+    /// Starts a check in a subject: of everything due today, or with nothing due, of the
+    /// concepts the learner is least likely to recall now ([`Library::check_focus`]).
     pub async fn start_check(&self, subject_id: i64) -> Result<(Session, TutorEvents)> {
         let focus = lock(&self.library).check_focus(subject_id)?;
         if focus.is_empty() {
             return Err(Error::Invalid(
-                "nothing in this subject is due for a check today".into(),
+                "nothing in this subject has been learned to level 2 yet, so there is nothing to \
+                 check: start with a deep dive"
+                    .into(),
             ));
         }
         self.start(subject_id, SessionKind::Check, &focus).await
@@ -208,6 +216,18 @@ impl Tutor {
     /// say goodbye. The request is part of the transcript, as an app message.
     pub async fn request_end(&self, session_id: i64) -> Result<Message> {
         self.send(session_id, context::END_REQUEST).await
+    }
+
+    /// Stops the tutor's turn under way, keeping the session: what it wrote so far is
+    /// kept, Claude is told it was stopped, and the learner can answer. Changes it made
+    /// before it stopped stay. Does nothing if the turn is already over.
+    pub async fn interrupt(&self, session_id: i64) -> Result<()> {
+        let sidecar = self.running_sidecar(session_id).await?;
+        sidecar
+            .send(&ToSidecar::Interrupt {
+                session: session_id,
+            })
+            .await
     }
 
     /// Stops a session's conversation without ending the session, which can then be
@@ -458,20 +478,17 @@ impl Runner {
                 }
                 FromSidecar::TextDelta { text, .. } => self.emit(TutorEvent::TextDelta { text }),
                 FromSidecar::TurnComplete { text, .. } => {
-                    let message = match text.trim() {
-                        "" => Ok(None),
-                        text => lock(&self.library)
-                            .add_message(self.session.id, Role::Assistant, text)
-                            .map(Some),
-                    };
-                    match message {
-                        Ok(message) => self.emit(TutorEvent::TurnComplete { message }),
-                        Err(error) => {
-                            // The reply couldn't be stored, but the turn is still over.
-                            self.report::<()>(Err(error));
-                            self.emit(TutorEvent::TurnComplete { message: None });
-                        }
+                    let message = self.store_reply(&text);
+                    self.emit(TutorEvent::TurnComplete { message });
+                    if ended.is_some() {
+                        self.stop().await;
                     }
+                }
+                FromSidecar::TurnInterrupted { text, .. } => {
+                    let message = self.store_reply(&text);
+                    self.emit(TutorEvent::Interrupted { message });
+                    // Stopped after it ended the session: the goodbye is cut short, but
+                    // the session has still ended.
                     if ended.is_some() {
                         self.stop().await;
                     }
@@ -584,6 +601,23 @@ impl Runner {
         format!(
             "{error}. The conversation couldn't be resumed; resuming again continues from the transcript."
         )
+    }
+
+    /// Stores the tutor's reply of a turn, if it wrote anything. A reply that couldn't be
+    /// stored is reported, and the turn is still over.
+    fn store_reply(&self, text: &str) -> Option<Message> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let stored = lock(&self.library).add_message(self.session.id, Role::Assistant, text);
+        match stored {
+            Ok(message) => Some(message),
+            Err(error) => {
+                self.report::<()>(Err(error));
+                None
+            }
+        }
     }
 
     async fn stop(&self) {

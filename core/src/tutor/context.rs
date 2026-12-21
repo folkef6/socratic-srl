@@ -166,8 +166,9 @@ fn write_session(out: &mut String, session: &Session, concepts: &HashMap<i64, &C
              it at the end."
         }
         SessionKind::Check => {
-            "This is a **check** of the focus concepts below, which are due: is the \
-             understanding still there? For each, ask two or three questions the learner hasn't \
+            "This is a **check** of the focus concepts below: is the understanding still \
+             there? They are the concepts due, or, when the learner asked for a check with \
+             nothing due, the ones they chose or are least likely to recall now. For each, ask two or three questions the learner hasn't \
              seen, from a new angle, mixing the concepts, without saying which one comes next. \
              Don't teach beyond a short correction. Rate each concept with `rate_review` as soon \
              as its questions are done, by how the first one went. If a concept has clearly \

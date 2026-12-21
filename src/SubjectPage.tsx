@@ -7,6 +7,7 @@ import {
   KIND_LABELS,
   LEVEL_MEANINGS,
   plural,
+  SCHEDULED_FROM,
   shortDate,
   type Concept,
   type Session,
@@ -57,6 +58,7 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
   const prerequisitesOf = (concept: Concept) =>
     map.prerequisites.filter((p) => p.child_id === concept.id).map((p) => names.get(p.parent_id) ?? "?");
   const due = today?.checks.find((c) => c.subject.id === subjectId)?.concepts.length ?? 0;
+  const learned = concepts.some((c) => c.level >= SCHEDULED_FROM);
   const suggestion = today?.suggestions.find((s) => s.subject.id === subjectId);
   const lastSession = history[0]?.session.started_at;
 
@@ -73,9 +75,21 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
         </div>
         {map.areas.length > 0 && (
           <div className="actions">
-            {due > 0 && (
+            {due > 0 ? (
               <button className="primary" disabled={starting} onClick={() => start(() => api.startCheck(subjectId))}>
                 Check {plural(due, "due concept")}
+              </button>
+            ) : (
+              <button
+                disabled={starting || !learned}
+                title={
+                  learned
+                    ? "Nothing is due: checks the 3 concepts you're least likely to remember now"
+                    : `Nothing to check yet: checks start once a concept reaches level ${SCHEDULED_FROM}`
+                }
+                onClick={() => start(() => api.startCheck(subjectId))}
+              >
+                Quick check
               </button>
             )}
             {suggestion && (
@@ -151,6 +165,7 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
                             prerequisites={prerequisitesOf(concept)}
                             disabled={starting}
                             onDeepDive={() => startDeepDive(concept)}
+                            onCheck={() => start(() => api.startSession(subjectId, "check", [concept.id]))}
                           />
                         )}
                       </li>
@@ -160,12 +175,6 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
               )}
             </section>
           ))}
-          <p className="card-foot">
-            Suggestions are nudges, never locks: start a deep dive or skip a check whenever you like.{" "}
-            <button className="link" onClick={() => go({ page: "guide" })}>
-              How the schedule works
-            </button>
-          </p>
         </Card>
       )}
 
@@ -206,11 +215,13 @@ function ConceptDetails({
   prerequisites,
   disabled,
   onDeepDive,
+  onCheck,
 }: {
   concept: Concept;
   prerequisites: string[];
   disabled: boolean;
   onDeepDive: () => void;
+  onCheck: () => void;
 }) {
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => {
@@ -230,10 +241,15 @@ function ConceptDetails({
         {recall ? <> {recall}.</> : <> Checks start once it reaches level 2 and the tutor rates it.</>}
       </p>
       {note === null ? <p className="muted small">Loading the note…</p> : <Markdown text={note} />}
-      <div>
+      <div className="row">
         <button disabled={disabled} onClick={onDeepDive}>
           Deep dive into {concept.name}
         </button>
+        {concept.level >= SCHEDULED_FROM && (
+          <button disabled={disabled} title="A few questions on this concept alone, then a rating" onClick={onCheck}>
+            Check it
+          </button>
+        )}
       </div>
     </div>
   );

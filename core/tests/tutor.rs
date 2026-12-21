@@ -412,3 +412,42 @@ async fn the_view_rebuilds_the_screen_and_end_requests_are_app_messages() {
     );
     assert_eq!(view.note, None);
 }
+
+#[tokio::test]
+async fn interrupting_stops_the_turn_and_keeps_the_session() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::DeepDive, &[f.closures])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+
+    // The tutor has written something and is still going; the learner stops it.
+    f.tutor.send(session.id, "slow:Let me think").await.unwrap();
+    assert_eq!(
+        next(&mut events).await,
+        TutorEvent::TextDelta {
+            text: "Let me think".into()
+        }
+    );
+    f.tutor.interrupt(session.id).await.unwrap();
+    match next(&mut events).await {
+        TutorEvent::Interrupted {
+            message: Some(message),
+        } => {
+            assert_eq!(message.content, "Let me think");
+            assert_eq!(message.role, Role::Assistant);
+        }
+        other => panic!("expected the turn to be interrupted, got {other:?}"),
+    }
+    // What it wrote is kept in the transcript.
+    let stored = f.library.lock().unwrap().messages(session.id).unwrap();
+    assert_eq!(stored.last().unwrap().content, "Let me think");
+
+    // With no turn under way, an interrupt does nothing, and the session carries on.
+    f.tutor.interrupt(session.id).await.unwrap();
+    f.tutor.send(session.id, "hello").await.unwrap();
+    assert_eq!(turn(&mut events).await, "echo: hello");
+    assert!(f.tutor.is_running(session.id));
+}

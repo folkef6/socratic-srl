@@ -15,7 +15,7 @@ type Handler = (event: TutorEvent) => void;
 const handlers = new Map<number, Handler>();
 const buffered = new Map<number, TutorEvent[]>();
 
-const TURN_ENDS = new Set<TutorEvent["type"]>(["turn_complete", "turn_failed", "ended", "closed"]);
+const TURN_ENDS = new Set<TutorEvent["type"]>(["turn_complete", "interrupted", "turn_failed", "ended", "closed"]);
 
 let listening: Promise<unknown> | null = null;
 
