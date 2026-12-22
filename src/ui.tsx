@@ -2,7 +2,17 @@
 
 import type { ReactNode } from "react";
 
-import { daysFromToday, formatDue, LEVEL_MEANINGS, percent, ratingLabel, RATINGS, SCHEDULED_FROM, type Concept, type Rating } from "./api.ts";
+import {
+  capitalize,
+  daysFromToday,
+  formatDue,
+  LEVEL_MEANINGS,
+  ratingLabel,
+  RATINGS,
+  SCHEDULED_FROM,
+  type Concept,
+  type Rating,
+} from "./api.ts";
 
 /** A question mark in a circle: the tutor asks before it tells. */
 export function Logo() {
@@ -41,6 +51,7 @@ const ICONS = {
   ),
   back: <path d="M10 3.5 5.5 8l4.5 4.5" />,
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
+  arrow: <path d="M3 8h10M9 4l4 4-4 4" />,
 } as const;
 
 /** A 16px stroke icon in the current text color. */
@@ -52,30 +63,12 @@ export function Icon({ name }: { name: keyof typeof ICONS }) {
   );
 }
 
-/** Progress from 0 to 1 as a ring. */
-export function Ring({ value, label }: { value: number; label?: string }) {
-  const circumference = 2 * Math.PI * 8.5;
-  const filled = Math.min(1, Math.max(0, value)) * circumference;
-  return (
-    <svg
-      className="ring"
-      viewBox="0 0 22 22"
-      role={label ? "img" : undefined}
-      aria-label={label}
-      aria-hidden={label ? undefined : true}
-    >
-      <circle cx="11" cy="11" r="8.5" className="ring-track" />
-      {filled > 0 && (
-        <circle
-          cx="11"
-          cy="11"
-          r="8.5"
-          className="ring-value"
-          strokeDasharray={`${filled} ${circumference}`}
-          transform="rotate(-90 11 11)"
-        />
-      )}
-    </svg>
+/** Marks what is due today. Give it a label where no text beside it says so. */
+export function DueDot({ label }: { label?: string }) {
+  return label ? (
+    <span className="due-dot" role="img" aria-label={label} title={label} />
+  ) : (
+    <span className="due-dot" aria-hidden="true" />
   );
 }
 
@@ -111,7 +104,7 @@ export function Empty({ children }: { children: ReactNode }) {
 /** A concept's level as five segments, filled up to the level, with the area's target ringed. */
 export function LevelBar({ level, target }: { level: number; target?: number }) {
   return (
-    <span className="level-bar" role="img" aria-label={`Level ${level} of 5: ${LEVEL_MEANINGS[level]}`}>
+    <span className="level-bar" role="img" aria-label={`Level ${level} of 5: ${LEVEL_MEANINGS[level].toLowerCase()}`}>
       {[1, 2, 3, 4, 5].map((step) => (
         <span
           key={step}
@@ -122,18 +115,35 @@ export function LevelBar({ level, target }: { level: number; target?: number }) 
   );
 }
 
-/** When a concept is next checked: "Today" stands out; unscheduled ones say why. */
-export function NextCheck({ concept }: { concept: Concept }) {
-  if (concept.due_at === null) {
-    return <span className="next-check none">{concept.level < SCHEDULED_FROM ? "Not learned yet" : "Not checked yet"}</span>;
-  }
-  if (daysFromToday(concept.due_at) <= 0) return <span className="next-check today">Today</span>;
-  return <span className="next-check">{formatDue(concept.due_at)}</span>;
+/** A level's bar with what the level means beside it. */
+export function LevelWithMeaning({ level, target }: { level: number; target?: number }) {
+  return (
+    <span className="level">
+      <span className="level-visual" aria-hidden="true">
+        <LevelBar level={level} target={target} />
+      </span>
+      <span>{LEVEL_MEANINGS[level]}</span>
+    </span>
+  );
 }
 
-/** The chance of passing a check now, in words, for a concept's details. */
-export function recallText(concept: Concept): string | null {
-  return concept.recall === null ? null : `${percent(concept.recall)} chance you'd pass a check now`;
+export const isDueToday = (concept: Concept) =>
+  concept.next_check_at !== null && daysFromToday(concept.next_check_at) <= 0;
+
+/** When a concept is next checked: "Today" stands out; unscheduled ones say why. */
+export function NextCheck({ concept }: { concept: Concept }) {
+  if (concept.next_check_at === null) {
+    return <span className="next-check none">{concept.level < SCHEDULED_FROM ? "Not learned yet" : "Not checked yet"}</span>;
+  }
+  if (isDueToday(concept)) {
+    return (
+      <span className="next-check today">
+        <DueDot />
+        Today
+      </span>
+    );
+  }
+  return <span className="next-check">{capitalize(formatDue(concept.next_check_at))}</span>;
 }
 
 export function RatingBadge({ rating }: { rating: Rating }) {

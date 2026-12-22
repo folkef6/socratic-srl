@@ -36,7 +36,8 @@ pub struct Review {
 pub struct Rated {
     pub review: Review,
     pub concept: String,
-    /// When the concept is next due, after this and any later ratings.
+    /// When the concept's next check is, after this and any later ratings, or later if
+    /// the learner put it off.
     pub due_at: Option<i64>,
 }
 
@@ -135,7 +136,8 @@ impl Library {
     pub fn reviews_in_session(&self, session_id: i64) -> Result<Vec<Rated>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.concept_id, r.session_id, r.proposed_rating, r.rating, r.reason,
-                    r.stability_before, r.stability_after, r.created_at, c.name, c.due_at
+                    r.stability_before, r.stability_after, r.created_at, c.name,
+                    MAX(c.due_at, COALESCE(c.put_off_until, 0))
              FROM reviews r JOIN concepts c ON c.id = r.concept_id
              WHERE r.session_id = ?1 ORDER BY r.id",
         )?;

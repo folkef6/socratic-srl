@@ -1,7 +1,7 @@
-import { formatDue, plural } from "./api.ts";
+import { formatDue, LEVEL_MEANINGS, plural } from "./api.ts";
 import { Markdown } from "./Markdown.tsx";
 import type { ActivityItem } from "./sessionState.ts";
-import { RatingBadge } from "./ui.tsx";
+import { Icon, RatingBadge } from "./ui.tsx";
 
 /**
  * What a session did, shown when it ends (design.md §8.2): the ratings with each
@@ -47,7 +47,7 @@ export function SessionSummary({
                 <span className="summary-row">
                   <span className="summary-concept">{concept}</span>
                   <RatingBadge rating={review.rating} />
-                  {due_at !== null && <span className="muted small">Next check {formatDue(due_at)}</span>}
+                  {due_at !== null && <span className="summary-next">Next check {formatDue(due_at)}</span>}
                 </span>
                 <p className="muted small">{review.reason}</p>
               </li>
@@ -65,7 +65,10 @@ export function SessionSummary({
                 <span className="summary-row">
                   <span className="summary-concept">{concept}</span>
                   <span className={`level-change ${change.to_level > change.from_level ? "up" : "down"}`}>
-                    {change.from_level} → {change.to_level}
+                    <span className="level-from">{LEVEL_MEANINGS[change.from_level]}</span>
+                    <Icon name="arrow" />
+                    <span className="visually-hidden">to</span>
+                    {LEVEL_MEANINGS[change.to_level]}
                   </span>
                 </span>
                 <p className="muted small">{change.reason}</p>

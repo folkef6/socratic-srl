@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { daysFromToday, formatDue, type SubjectProgress, type Today } from "./api.ts";
 import type { Go, Route } from "./App.tsx";
-import { Icon, Logo, Ring } from "./ui.tsx";
+import { DueDot, Icon, Logo } from "./ui.tsx";
 
 export function Shell({
   route,
@@ -34,7 +34,7 @@ export function Shell({
         <button className="nav-item" aria-current={current("home")} onClick={() => go({ page: "home" })}>
           <Icon name="grid" />
           <span className="nav-label">Overview</span>
-          {due > 0 && <span className="badge warn">{due} due</span>}
+          {due > 0 && <span className="nav-count">{due} due</span>}
         </button>
 
         {today && today.subjects.length > 0 && (
@@ -50,7 +50,6 @@ export function Shell({
                     }
                     onClick={() => go({ page: "subject", subjectId: progress.subject.id })}
                   >
-                    <Ring value={progress.progress} />
                     <span className="nav-subject-text">
                       <span className="nav-subject-name">{progress.subject.name}</span>
                       <SubjectDue progress={progress} />
@@ -79,9 +78,16 @@ export function Shell({
 
 /** "Due today", "Next check in 3 days", or why there is none. */
 export function SubjectDue({ progress }: { progress: SubjectProgress }) {
-  if (progress.due > 0) return <span className="due-text today">Due today</span>;
+  if (progress.due > 0) {
+    return (
+      <span className="due-text today">
+        <DueDot />
+        Due today
+      </span>
+    );
+  }
   if (progress.next_due_at !== null && daysFromToday(progress.next_due_at) > 0) {
     return <span className="due-text">Next check {formatDue(progress.next_due_at)}</span>;
   }
-  return <span className="due-text">{progress.concepts === 0 ? "No map yet" : "Nothing scheduled yet"}</span>;
+  return <span className="due-text">{progress.concepts.length === 0 ? "No map yet" : "Nothing scheduled yet"}</span>;
 }

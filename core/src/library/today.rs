@@ -1,13 +1,16 @@
 //! The overview (design.md §8.5, §12 "Overview"): the concepts due for a check, the
-//! week ahead, a deep dive to suggest in each subject, and how far each subject is.
+//! week ahead, a deep dive to suggest in each subject, and every subject's levels.
 //!
 //! Nothing here caps the day: everything due is offered, and every suggestion is a
-//! nudge. The learner can skip a check or start any session at any time.
+//! nudge. The learner can skip a check, put it off until tomorrow, or start any session
+//! at any time.
 
 use std::collections::{HashMap, HashSet};
 
+use rusqlite::params;
 use serde::Serialize;
 
+use super::structure::found;
 use super::{Concept, Library, Subject, SubjectMap};
 use crate::error::Result;
 use crate::level::Level;
@@ -20,16 +23,17 @@ pub struct Today {
     /// likely to be recalled come first, and the subject with the weakest one leads.
     /// Concepts in an unfinished session are left out: that session covers them.
     pub checks: Vec<SubjectChecks>,
+    /// The concepts that would be due today but are put off until tomorrow, by subject,
+    /// so that they can be brought back. Without those in an unfinished session, like
+    /// `checks`.
+    pub put_off: Vec<DueConcept>,
     /// The deep dive to do next in each subject that has one.
     pub suggestions: Vec<Suggestion>,
-    /// Every subject with how far along it is, by name.
+    /// Every subject with its concepts' levels, by name.
     pub subjects: Vec<SubjectProgress>,
     /// The next [`WEEK`] review days, today first, with the concepts due on each.
     /// Today's also holds the overdue ones.
     pub week: Vec<DueDay>,
-    /// Review days in a row with a session, up to today. Today counts once it has a
-    /// session, and doesn't break the streak before then.
-    pub streak: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -57,14 +61,10 @@ pub enum SuggestionReason {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SubjectProgress {
     pub subject: Subject,
-    pub concepts: usize,
+    /// Every concept, in map order.
+    pub concepts: Vec<ConceptLevel>,
     /// Concepts at or above their area's target level.
     pub at_target: usize,
-    /// How far the levels are towards the targets, from 0 to 1: each concept counts its
-    /// level up to its target.
-    pub progress: f32,
-    /// Every concept's level, in map order.
-    pub levels: Vec<Level>,
     /// Concepts due for a check today.
     pub due: usize,
     /// When the subject's next check falls due, if any concept is scheduled. In the
@@ -72,6 +72,16 @@ pub struct SubjectProgress {
     pub next_due_at: Option<i64>,
     pub sessions: usize,
     pub last_session_at: Option<i64>,
+}
+
+/// A concept as the overview's table shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConceptLevel {
+    pub id: i64,
+    pub name: String,
+    pub level: Level,
+    /// Whether its check is due today, or overdue.
+    pub due: bool,
 }
 
 /// A review day and the concepts due on it.
@@ -107,10 +117,11 @@ impl Library {
     /// The concepts a check session in a subject covers: its share of
     /// [`Today::checks`]. When nothing is due, a check can still be had: it covers the
     /// [`EXTRA_CHECK`] concepts the learner is least likely to recall now, from those at
-    /// [`Level::SCHEDULED_FROM`] or above. Empty when there is nothing learned to check.
+    /// [`Level::SCHEDULED_FROM`] or above. Concepts put off are left out of it, unless
+    /// there are no others. Empty when there is nothing learned to check.
     pub fn check_focus(&self, subject_id: i64) -> Result<Vec<i64>> {
-        let due = self
-            .today()?
+        let today = self.today()?;
+        let due = today
             .checks
             .into_iter()
             .find(|checks| checks.subject.id == subject_id)
@@ -122,12 +133,41 @@ impl Library {
 
         let busy = self.concepts_in_unended_sessions()?;
         let map = self.subject_map(subject_id)?;
-        let mut learned: Vec<&Concept> = concepts_of(&map)
+        let (put_off, others): (Vec<&Concept>, Vec<&Concept>) = concepts_of(&map)
             .filter(|c| c.level >= Level::SCHEDULED_FROM && !busy.contains(&c.id))
-            .collect();
+            .partition(|c| today.put_off.iter().any(|p| p.concept_id == c.id));
+        let mut learned = if others.is_empty() { put_off } else { others };
         // A concept never rated has no recall yet and comes first: it should be scheduled.
         learned.sort_by(|a, b| recall(a).total_cmp(&recall(b)).then(a.id.cmp(&b.id)));
         Ok(learned.iter().take(EXTRA_CHECK).map(|c| c.id).collect())
+    }
+
+    /// Puts concepts' checks off until tomorrow's review day. Not a review: their
+    /// ratings, memory states and due dates stay as they are.
+    pub fn put_off(&mut self, concept_ids: &[i64]) -> Result<()> {
+        self.put_off_at(concept_ids, now_ms())
+    }
+
+    pub(crate) fn put_off_at(&mut self, concept_ids: &[i64], now: i64) -> Result<()> {
+        let tomorrow = self.scheduler()?.calendar().day_end(now);
+        self.set_put_off_until(concept_ids, Some(tomorrow))
+    }
+
+    /// Undoes [`Library::put_off`]: the concepts are due again when their ratings say.
+    pub fn bring_back(&mut self, concept_ids: &[i64]) -> Result<()> {
+        self.set_put_off_until(concept_ids, None)
+    }
+
+    fn set_put_off_until(&mut self, concept_ids: &[i64], until: Option<i64>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for &id in concept_ids {
+            let changed = tx.execute(
+                "UPDATE concepts SET put_off_until = ?1 WHERE id = ?2",
+                params![until, id],
+            )?;
+            found(changed, "concept", id)?;
+        }
+        Ok(tx.commit()?)
     }
 
     pub(crate) fn today_at(&self, now: i64) -> Result<Today> {
@@ -148,8 +188,7 @@ impl Library {
             .iter()
             .filter_map(|map| {
                 let mut concepts: Vec<Concept> = concepts_of(map)
-                    .filter(|c| c.due_at.is_some_and(|due| due < day_end))
-                    .filter(|c| !busy.contains(&c.id))
+                    .filter(|c| due_before(c, day_end) && !busy.contains(&c.id))
                     .cloned()
                     .collect();
                 concepts.sort_by(|a, b| recall(a).total_cmp(&recall(b)).then(a.id.cmp(&b.id)));
@@ -164,6 +203,13 @@ impl Library {
                 .total_cmp(&recall(&b.concepts[0]))
                 .then(a.subject.id.cmp(&b.subject.id))
         });
+
+        let put_off = maps
+            .iter()
+            .flat_map(|map| concepts_of(map).map(move |c| (map, c)))
+            .filter(|(_, c)| put_off_past(c, day_end) && !busy.contains(&c.id))
+            .map(|(map, c)| due_concept(map, c))
+            .collect();
 
         let excluded: HashSet<i64> = busy.union(&dived_today).copied().collect();
         let suggestions = maps
@@ -181,14 +227,13 @@ impl Library {
                 progress(map, day_end, &started)
             })
             .collect();
-        let starts: Vec<i64> = sessions.iter().map(|&(_, at)| at).collect();
 
         Ok(Today {
             checks,
+            put_off,
             suggestions,
             subjects,
             week: week(&maps, &calendar, now),
-            streak: streak(&starts, &calendar, now),
         })
     }
 
@@ -256,6 +301,25 @@ fn recall(concept: &Concept) -> f32 {
     concept.recall.unwrap_or(0.0)
 }
 
+/// Whether a concept's next check falls before a moment.
+fn due_before(concept: &Concept, end: i64) -> bool {
+    concept.next_check_at.is_some_and(|at| at < end)
+}
+
+/// Whether a concept would be due before a moment, had its check not been put off.
+fn put_off_past(concept: &Concept, end: i64) -> bool {
+    concept.due_at.is_some_and(|due| due < end) && !due_before(concept, end)
+}
+
+fn due_concept(map: &SubjectMap, concept: &Concept) -> DueConcept {
+    DueConcept {
+        subject_id: map.subject.id,
+        subject: map.subject.name.clone(),
+        concept_id: concept.id,
+        concept: concept.name.clone(),
+    }
+}
+
 /// The concepts due on each of the next [`WEEK`] review days, in map order.
 fn week(maps: &[SubjectMap], calendar: &Calendar, now: i64) -> Vec<DueDay> {
     let mut days: Vec<DueDay> = (0..WEEK)
@@ -266,32 +330,17 @@ fn week(maps: &[SubjectMap], calendar: &Calendar, now: i64) -> Vec<DueDay> {
         .collect();
     for map in maps {
         for concept in concepts_of(map) {
-            let Some(due) = concept.due_at else { continue };
+            let Some(at) = concept.next_check_at else {
+                continue;
+            };
             // Overdue concepts belong to today.
-            let day = calendar.days_between(now, due) as usize;
+            let day = calendar.days_between(now, at) as usize;
             if let Some(day) = days.get_mut(day) {
-                day.concepts.push(DueConcept {
-                    subject_id: map.subject.id,
-                    subject: map.subject.name.clone(),
-                    concept_id: concept.id,
-                    concept: concept.name.clone(),
-                });
+                day.concepts.push(due_concept(map, concept));
             }
         }
     }
     days
-}
-
-/// Review days in a row with a session, counting back from today, or from yesterday
-/// while today has none yet.
-fn streak(session_starts: &[i64], calendar: &Calendar, now: i64) -> u32 {
-    let days: HashSet<u32> = session_starts
-        .iter()
-        .filter(|&&at| at <= now)
-        .map(|&at| calendar.days_between(at, now))
-        .collect();
-    let first = if days.contains(&0) { 0 } else { 1 };
-    (first..).take_while(|ago| days.contains(ago)).count() as u32
 }
 
 /// The concept to deep-dive into next in a subject: one whose latest check failed, or
@@ -348,37 +397,28 @@ fn suggest(
 fn progress(map: &SubjectMap, day_end: i64, session_starts: &[i64]) -> SubjectProgress {
     let mut progress = SubjectProgress {
         subject: map.subject.clone(),
-        concepts: 0,
+        concepts: Vec::new(),
         at_target: 0,
-        progress: 0.0,
-        levels: Vec::new(),
         due: 0,
         next_due_at: None,
         sessions: session_starts.len(),
         last_session_at: session_starts.iter().copied().max(),
     };
-    let (mut reached, mut wanted) = (0u32, 0u32);
     for area in &map.areas {
-        let target = area.area.target_level.value();
         for concept in &area.concepts {
-            progress.concepts += 1;
-            progress.levels.push(concept.level);
-            let level = concept.level.value();
-            if level >= target {
-                progress.at_target += 1;
-            }
-            reached += u32::from(level.min(target));
-            wanted += u32::from(target);
-            if let Some(due) = concept.due_at {
-                if due < day_end {
-                    progress.due += 1;
-                }
-                progress.next_due_at = Some(progress.next_due_at.map_or(due, |next| next.min(due)));
+            let due = due_before(concept, day_end);
+            progress.concepts.push(ConceptLevel {
+                id: concept.id,
+                name: concept.name.clone(),
+                level: concept.level,
+                due,
+            });
+            progress.at_target += usize::from(concept.level >= area.area.target_level);
+            progress.due += usize::from(due);
+            if let Some(at) = concept.next_check_at {
+                progress.next_due_at = Some(progress.next_due_at.map_or(at, |next| next.min(at)));
             }
         }
-    }
-    if wanted > 0 {
-        progress.progress = reached as f32 / wanted as f32;
     }
     progress
 }
@@ -387,6 +427,7 @@ fn progress(map: &SubjectMap, day_end: i64, session_starts: &[i64]) -> SubjectPr
 mod tests {
     use super::super::testing::library;
     use super::*;
+    use crate::error::Error;
     use crate::library::SessionKind;
 
     const DAY: i64 = 86_400_000;
@@ -537,26 +578,6 @@ mod tests {
     }
 
     #[test]
-    fn the_streak_counts_days_in_a_row_with_a_session() {
-        let calendar = Calendar::fixed(0);
-        let now = calendar.day_start(10 * DAY) + 12 * 3_600_000;
-        let days_ago = |n: i64| now - n * DAY;
-        assert_eq!(streak(&[], &calendar, now), 0);
-        // Today hasn't had a session yet: the run up to yesterday still counts.
-        assert_eq!(
-            streak(&[days_ago(3), days_ago(2), days_ago(1)], &calendar, now),
-            3
-        );
-        assert_eq!(streak(&[days_ago(2), days_ago(1), now], &calendar, now), 3);
-        // A missed day ends it.
-        assert_eq!(
-            streak(&[days_ago(4), days_ago(2), days_ago(1)], &calendar, now),
-            2
-        );
-        assert_eq!(streak(&[days_ago(2)], &calendar, now), 0);
-    }
-
-    #[test]
     fn a_failed_check_is_suggested_first() {
         let mut f = fixture(3);
         let (first, failed) = (f.concepts[0], f.concepts[2]);
@@ -591,15 +612,144 @@ mod tests {
     }
 
     #[test]
-    fn progress_counts_levels_up_to_the_target() {
+    fn a_subject_lists_its_concepts_with_levels_and_whether_they_are_due() {
         let mut f = fixture(2);
         f.library
             .set_level(f.concepts[0], Level::MAX, "mastered", None)
             .unwrap();
-        let progress = &f.library.today().unwrap().subjects[0];
-        assert_eq!((progress.concepts, progress.at_target), (2, 1));
-        assert_eq!(progress.levels, vec![Level::MAX, Level::new(3).unwrap()]);
-        // (4 + 3) of (4 + 4): level 5 counts as the target, 4.
-        assert!((progress.progress - 7.0 / 8.0).abs() < 1e-6);
+        f.library
+            .rate_concept_at(f.concepts[1], None, Rating::Good, "x", now_ms() - 400 * DAY)
+            .unwrap();
+        let subject = &f.library.today().unwrap().subjects[0];
+        let concept = |index: usize, level: Level, due: bool| ConceptLevel {
+            id: f.concepts[index],
+            name: format!("Concept {index}"),
+            level,
+            due,
+        };
+        assert_eq!(
+            subject.concepts,
+            vec![
+                concept(0, Level::MAX, false),
+                concept(1, Level::new(3).unwrap(), true),
+            ]
+        );
+        assert_eq!((subject.at_target, subject.due), (1, 1));
+    }
+
+    fn checked_ids(today: &Today) -> Vec<i64> {
+        let concepts = today.checks.iter().flat_map(|c| &c.concepts);
+        concepts.map(|c| c.id).collect()
+    }
+
+    fn put_off_ids(today: &Today) -> Vec<i64> {
+        today.put_off.iter().map(|c| c.concept_id).collect()
+    }
+
+    #[test]
+    fn a_concept_put_off_is_due_again_tomorrow_with_its_schedule_unchanged() {
+        let mut f = fixture(2);
+        make_due(&mut f);
+        let (off, other) = (f.concepts[0], f.concepts[1]);
+        let before = f.library.concept(off).unwrap();
+        let now = now_ms();
+        let tomorrow = f.library.scheduler().unwrap().calendar().day_end(now);
+
+        f.library.put_off_at(&[off], now).unwrap();
+        let today = f.library.today_at(now).unwrap();
+        assert_eq!(checked_ids(&today), vec![other]);
+        assert_eq!(put_off_ids(&today), vec![off]);
+        assert_eq!(today.subjects[0].due, 1);
+        assert!(!today.subjects[0].concepts[0].due);
+        let on_day = |i: usize| today.week[i].concepts.iter().map(|c| c.concept_id);
+        assert_eq!(on_day(0).collect::<Vec<_>>(), vec![other]);
+        assert_eq!(on_day(1).collect::<Vec<_>>(), vec![off]);
+
+        // Putting it off isn't a review: nothing the ratings decide has moved.
+        let after = f.library.concept(off).unwrap();
+        assert_eq!((after.memory, after.due_at), (before.memory, before.due_at));
+        assert_eq!(after.next_check_at, Some(tomorrow));
+        assert_eq!(f.library.reviews_of(off).unwrap().len(), 1);
+
+        let next_day = f.library.today_at(tomorrow).unwrap();
+        assert_eq!(checked_ids(&next_day).len(), 2);
+        assert!(next_day.put_off.is_empty());
+        assert_eq!(next_day.subjects[0].due, 2);
+    }
+
+    #[test]
+    fn a_subject_put_off_whole_has_its_next_check_tomorrow() {
+        let mut f = fixture(2);
+        make_due(&mut f);
+        let now = now_ms();
+        f.library.put_off_at(&f.concepts, now).unwrap();
+        let today = f.library.today_at(now).unwrap();
+        assert!(today.checks.is_empty());
+        let tomorrow = f.library.scheduler().unwrap().calendar().day_end(now);
+        assert_eq!(today.subjects[0].next_due_at, Some(tomorrow));
+    }
+
+    #[test]
+    fn a_concept_brought_back_is_due_again_today() {
+        let mut f = fixture(2);
+        make_due(&mut f);
+        let before = f.library.today().unwrap().checks;
+        f.library.put_off(&f.concepts).unwrap();
+        f.library.bring_back(&f.concepts).unwrap();
+
+        let today = f.library.today().unwrap();
+        assert!(today.put_off.is_empty());
+        assert_eq!(checked_ids(&today).len(), before[0].concepts.len());
+        let concept = f.library.concept(f.concepts[0]).unwrap();
+        assert_eq!(concept.next_check_at, concept.due_at);
+    }
+
+    #[test]
+    fn a_rating_settles_a_check_put_off() {
+        let mut f = fixture(1);
+        make_due(&mut f);
+        f.library.put_off(&f.concepts).unwrap();
+        // Checked after all, the same day.
+        let rated = f
+            .library
+            .rate_concept(f.concepts[0], None, Rating::Good, "x")
+            .unwrap();
+        assert!(f.library.today().unwrap().put_off.is_empty());
+        let concept = f.library.concept(f.concepts[0]).unwrap();
+        assert_eq!(concept.next_check_at, rated.due_at);
+    }
+
+    #[test]
+    fn putting_off_an_unknown_concept_changes_nothing() {
+        let mut f = fixture(1);
+        make_due(&mut f);
+        let result = f.library.put_off(&[f.concepts[0], 999]);
+        assert!(matches!(result, Err(Error::NotFound { id: 999, .. })));
+        assert!(f.library.today().unwrap().put_off.is_empty());
+    }
+
+    #[test]
+    fn a_check_with_the_due_ones_put_off_takes_the_others() {
+        let mut f = fixture(3);
+        let now = now_ms();
+        for &id in &f.concepts[..2] {
+            f.library
+                .rate_concept_at(id, None, Rating::Good, "x", now - 400 * DAY)
+                .unwrap();
+        }
+        f.library
+            .rate_concept(f.concepts[2], None, Rating::Good, "x")
+            .unwrap();
+        f.library.put_off(&f.concepts[..2]).unwrap();
+        // The two put off are the weakest, but the learner just said "not today".
+        let focus = f.library.check_focus(f.subject).unwrap();
+        assert_eq!(focus, vec![f.concepts[2]]);
+
+        // Nothing else to check: asking for a check then means these.
+        f.library
+            .set_level(f.concepts[2], Level::new(1).unwrap(), "forgot", None)
+            .unwrap();
+        let focus = f.library.check_focus(f.subject).unwrap();
+        assert_eq!(focus, f.concepts[..2]);
     }
 }

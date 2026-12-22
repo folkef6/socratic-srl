@@ -27,7 +27,10 @@ export type Concept = {
   memory: Memory | null;
   /** The chance of passing a check on it now, 0 to 1; null while it isn't scheduled. */
   recall: number | null;
+  /** When its ratings make it due; null while it isn't scheduled. */
   due_at: number | null;
+  /** When its next check is: `due_at`, or later if the check was put off. */
+  next_check_at: number | null;
   position: number;
   note_path: string;
   created_at: number;
@@ -150,14 +153,13 @@ export type SettingsView = {
 
 export type SubjectChecks = { subject: Subject; concepts: Concept[] };
 export type Suggestion = { subject: Subject; concept: Concept; why: "failed_check" | "next_up" };
+/** A concept in the overview's table. `due`: its check is due today, or overdue. */
+export type ConceptLevel = { id: number; name: string; level: number; due: boolean };
 export type SubjectProgress = {
   subject: Subject;
-  concepts: number;
+  /** Every concept, in map order. */
+  concepts: ConceptLevel[];
   at_target: number;
-  /** How far the levels are towards their targets, 0 to 1. */
-  progress: number;
-  /** Every concept's level, in map order. */
-  levels: number[];
   /** Concepts due for a check today. */
   due: number;
   /** When the next check falls due; in the past when something is overdue. */
@@ -170,12 +172,12 @@ export type DueDay = { starts_at: number; concepts: DueConcept[] };
 export type Today = {
   /** Everything due for a check, by subject, weakest first. */
   checks: SubjectChecks[];
+  /** What would be due today but is put off until tomorrow, by subject. */
+  put_off: DueConcept[];
   suggestions: Suggestion[];
   subjects: SubjectProgress[];
   /** The next seven review days, today first. Today's includes what is overdue. */
   week: DueDay[];
-  /** Review days in a row with a session. */
-  streak: number;
 };
 
 export type SessionRecord = {
@@ -198,6 +200,8 @@ export const api = {
     invoke<Session>("start_session", { subjectId, kind, focus }),
   startCheck: (subjectId: number) => invoke<Session>("start_check", { subjectId }),
   today: () => invoke<Today>("today"),
+  putOff: (conceptIds: number[]) => invoke<void>("put_off", { conceptIds }),
+  bringBack: (conceptIds: number[]) => invoke<void>("bring_back", { conceptIds }),
   sessionHistory: (subjectId: number) => invoke<SessionRecord[]>("session_history", { subjectId }),
   resumeSession: (sessionId: number) => invoke<void>("resume_session", { sessionId }),
   sendMessage: (sessionId: number, text: string) => invoke<Message>("send_message", { sessionId, text }),
@@ -233,12 +237,12 @@ export const SCHEDULED_FROM = 2;
 
 /** What each level means, as the tutor uses it (core/src/level.rs). */
 export const LEVEL_MEANINGS = [
-  "unaware",
-  "heard of it",
-  "can follow along",
-  "can do with help",
-  "can do independently",
-  "can teach it",
+  "Unaware",
+  "Heard of it",
+  "Can follow along",
+  "Can do with help",
+  "Can do independently",
+  "Can teach it",
 ];
 
 export function errorText(error: unknown): string {
@@ -281,6 +285,8 @@ export function greeting(now = new Date()): string {
   const hour = now.getHours();
   return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
+
+export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 

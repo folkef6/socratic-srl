@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   api,
   errorText,
   formatAgo,
   KIND_LABELS,
-  LEVEL_MEANINGS,
   plural,
   SCHEDULED_FROM,
   shortDate,
@@ -17,23 +16,29 @@ import {
 } from "./api.ts";
 import type { Go } from "./App.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { Card, Empty, Icon, LevelBar, NextCheck, recallText } from "./ui.tsx";
+import { Card, Empty, Icon, isDueToday, LevelWithMeaning, NextCheck } from "./ui.tsx";
 
-export function SubjectPage({ subjectId, today, go }: { subjectId: number; today: Today | null; go: Go }) {
+export function SubjectPage({
+  subjectId,
+  today,
+  go,
+  reload,
+}: {
+  subjectId: number;
+  today: Today | null;
+  go: Go;
+  reload: () => Promise<void>;
+}) {
   const [map, setMap] = useState<SubjectMap | null>(null);
   const [history, setHistory] = useState<SessionRecord[]>([]);
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loadMap = useCallback(() => api.subjectMap(subjectId).then(setMap), [subjectId]);
   useEffect(() => {
-    Promise.all([api.subjectMap(subjectId), api.sessionHistory(subjectId)])
-      .then(([map, history]) => {
-        setMap(map);
-        setHistory(history);
-      })
-      .catch((e) => setError(errorText(e)));
-  }, [subjectId]);
+    Promise.all([loadMap(), api.sessionHistory(subjectId).then(setHistory)]).catch((e) => setError(errorText(e)));
+  }, [subjectId, loadMap]);
 
   async function start(begin: () => Promise<Session>) {
     setStarting(true);
@@ -46,6 +51,21 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
       setStarting(false);
     }
   }
+  async function putOff(concept: Concept) {
+    setError(null);
+    try {
+      await api.putOff([concept.id]);
+      await Promise.all([loadMap(), reload()]);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
+  const toggle = (id: number) =>
+    setOpen((open) => {
+      const next = new Set(open);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const startPlacement = () => start(() => api.startSession(subjectId, "placement", []));
   const startDeepDive = (concept: Concept) => start(() => api.startSession(subjectId, "deep_dive", [concept.id]));
 
@@ -124,7 +144,7 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
           </Empty>
         </Card>
       ) : (
-        <Card title="Map" aside={LEVEL_MEANINGS.map((m, i) => `${i} ${m}`).join(" · ")}>
+        <Card title="Map" aside="The outlined step is your target">
           <div className="map-head" aria-hidden="true">
             <span>Concept</span>
             <span>Level</span>
@@ -136,7 +156,7 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
                 {area.name}
                 <span className="map-area-target">
                   {area.concepts.filter((c) => c.level >= area.target_level).length} of {area.concepts.length} at the
-                  target, level {area.target_level}
+                  target
                 </span>
               </h3>
               {area.concepts.length === 0 ? (
@@ -144,19 +164,19 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
               ) : (
                 <ul className="map-concepts">
                   {area.concepts.map((concept) => {
-                    const expanded = open === concept.id;
+                    const expanded = open.has(concept.id);
                     return (
                       <li key={concept.id} className={expanded ? "open" : undefined}>
                         <button
                           className="map-row"
                           aria-expanded={expanded}
-                          onClick={() => setOpen(expanded ? null : concept.id)}
+                          onClick={() => toggle(concept.id)}
                         >
                           <span className="map-name">
                             <Icon name="chevron" />
                             {concept.name}
                           </span>
-                          <LevelBar level={concept.level} target={area.target_level} />
+                          <LevelWithMeaning level={concept.level} target={area.target_level} />
                           <NextCheck concept={concept} />
                         </button>
                         {expanded && (
@@ -166,6 +186,7 @@ export function SubjectPage({ subjectId, today, go }: { subjectId: number; today
                             disabled={starting}
                             onDeepDive={() => startDeepDive(concept)}
                             onCheck={() => start(() => api.startSession(subjectId, "check", [concept.id]))}
+                            onLater={() => putOff(concept)}
                           />
                         )}
                       </li>
@@ -216,12 +237,14 @@ function ConceptDetails({
   disabled,
   onDeepDive,
   onCheck,
+  onLater,
 }: {
   concept: Concept;
   prerequisites: string[];
   disabled: boolean;
   onDeepDive: () => void;
   onCheck: () => void;
+  onLater: () => void;
 }) {
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => {
@@ -231,23 +254,33 @@ function ConceptDetails({
       .catch((e) => setNote(`*${errorText(e)}*`));
   }, [concept.note_path]);
 
-  const recall = recallText(concept);
+  const facts = [
+    prerequisites.length > 0 && `Builds on ${prerequisites.join(", ")}.`,
+    concept.memory
+      ? `Last checked ${shortDate(concept.memory.last_review_at)}.`
+      : concept.level < SCHEDULED_FROM
+        ? "Checks start once you can follow along."
+        : "Checks start once the tutor has rated it.",
+  ].filter(Boolean);
   return (
     <div className="concept-details">
-      {concept.scope && <p className="scope">{concept.scope}</p>}
-      <p className="muted small">
-        Level {concept.level}: {LEVEL_MEANINGS[concept.level]}.
-        {prerequisites.length > 0 && <> Builds on {prerequisites.join(", ")}.</>}
-        {recall ? <> {recall}.</> : <> Checks start once it reaches level 2 and the tutor rates it.</>}
-      </p>
+      <div>
+        {concept.scope && <p>{concept.scope}</p>}
+        <p className="concept-facts">{facts.join(" ")}</p>
+      </div>
       {note === null ? <p className="muted small">Loading the note…</p> : <Markdown text={note} />}
       <div className="row">
         <button disabled={disabled} onClick={onDeepDive}>
-          Deep dive into {concept.name}
+          Deep dive
         </button>
         {concept.level >= SCHEDULED_FROM && (
           <button disabled={disabled} title="A few questions on this concept alone, then a rating" onClick={onCheck}>
             Check it
+          </button>
+        )}
+        {isDueToday(concept) && (
+          <button className="ghost" title="Put off until tomorrow" onClick={onLater}>
+            Later
           </button>
         )}
       </div>

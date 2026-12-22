@@ -26,19 +26,21 @@ export function App() {
   const [today, setToday] = useState<Today | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    api
-      .today()
-      .then((today) => {
-        setToday(today);
-        setError(null);
-      })
-      .catch((e) => setError(errorText(e)));
-  }, []);
+  const reload = useCallback(
+    () =>
+      api
+        .today()
+        .then((today) => {
+          setToday(today);
+          setError(null);
+        })
+        .catch((e) => setError(errorText(e))),
+    [],
+  );
 
   useEffect(() => {
-    if (route.page !== "session") load();
-  }, [route, load]);
+    if (route.page !== "session") void reload();
+  }, [route, reload]);
 
   if (route.page === "session") {
     return <SessionPage key={route.sessionId} sessionId={route.sessionId} go={setRoute} />;
@@ -47,21 +49,28 @@ export function App() {
   return (
     <Shell route={route} today={today} go={setRoute}>
       {error && <p className="error banner">{error}</p>}
-      {page(route, today, setRoute)}
+      {page(route, today, setRoute, reload)}
     </Shell>
   );
 }
 
-function page(route: Exclude<Route, { page: "session" }>, today: Today | null, go: Go) {
+function page(
+  route: Exclude<Route, { page: "session" }>,
+  today: Today | null,
+  go: Go,
+  reload: () => Promise<void>,
+) {
   switch (route.page) {
     case "home":
-      return <Home today={today} go={go} />;
+      return <Home today={today} go={go} reload={reload} />;
     case "subject":
-      return <SubjectPage key={route.subjectId} subjectId={route.subjectId} today={today} go={go} />;
+      return (
+        <SubjectPage key={route.subjectId} subjectId={route.subjectId} today={today} go={go} reload={reload} />
+      );
     case "new":
       return <NewSubjectPage go={go} />;
     case "guide":
-      return <Guide go={go} />;
+      return <Guide />;
     case "settings":
       return <SettingsPage />;
   }

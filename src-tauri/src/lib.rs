@@ -128,6 +128,18 @@ fn today(d: State<Desktop>) -> Cmd<Today> {
     lock(&d.library).today().map_err(err)
 }
 
+/// Puts concepts' checks off until tomorrow.
+#[tauri::command]
+fn put_off(d: State<Desktop>, concept_ids: Vec<i64>) -> Cmd<()> {
+    lock(&d.library).put_off(&concept_ids).map_err(err)
+}
+
+/// Makes concepts put off due again as their ratings say.
+#[tauri::command]
+fn bring_back(d: State<Desktop>, concept_ids: Vec<i64>) -> Cmd<()> {
+    lock(&d.library).bring_back(&concept_ids).map_err(err)
+}
+
 /// A subject's sessions, newest first, each with what came of it.
 #[tauri::command]
 fn session_history(d: State<Desktop>, subject_id: i64) -> Cmd<Vec<SessionRecord>> {
@@ -235,6 +247,8 @@ pub fn run() {
             start_session,
             start_check,
             today,
+            put_off,
+            bring_back,
             session_history,
             resume_session,
             send_message,

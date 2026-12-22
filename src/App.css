@@ -1,8 +1,9 @@
 /*
- * Socratic SRL's look: cool grey surfaces, one indigo accent, amber for what is due
- * today, Space Grotesk headings over Inter text. Color is kept for meaning: levels,
- * due dates, ratings. Everything builds on the tokens in :root; change a token, not a
- * component.
+ * Socratic SRL's look: cool grey surfaces, one indigo accent, Space Grotesk headings
+ * over Inter text. Color is kept for meaning: levels in shades of the accent, a small
+ * accent dot for what is due today, and a color per rating. Amber is for the Hard
+ * rating, a stopped conversation, and checks: the one under way, and their kind of
+ * session. Everything builds on the tokens in :root; change a token, not a component.
  */
 
 :root {
@@ -28,14 +29,12 @@
   --accent-text: #ffffff;
   --focus-ring: 0 0 0 3px rgba(59, 76, 202, 0.28);
 
-  /* Levels: 0 to 5, light to the full accent */
-  --l0: #f0f1f4;
+  /* Levels: 1 to 5, light to the full accent */
   --l1: #dce1f8;
   --l2: #b9c2f1;
   --l3: #8e9be6;
   --l4: #5d6dd8;
   --l5: #3b4cca;
-  --l-ink: #1e2a80;
   --segment: #e2e5ea;
 
   /* Meaning */
@@ -105,13 +104,11 @@
     --accent-text: #10142b;
     --focus-ring: 0 0 0 3px rgba(141, 156, 240, 0.32);
 
-    --l0: #262a32;
     --l1: #2b3256;
     --l2: #3a4580;
     --l3: #5463b8;
     --l4: #7484e0;
     --l5: #98a6f3;
-    --l-ink: #dfe3fb;
     --segment: #2f333c;
 
     --due: #f0b56a;
@@ -393,11 +390,6 @@ label .muted {
   color: var(--muted);
 }
 
-.badge.warn {
-  background: var(--due-soft);
-  color: var(--due);
-}
-
 .badge.rating-again {
   background: var(--red-soft);
   color: var(--red);
@@ -418,24 +410,30 @@ label .muted {
   color: var(--accent-ink);
 }
 
-.ring {
-  width: 22px;
-  height: 22px;
+.due-dot {
   flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
-.ring circle {
-  fill: none;
-  stroke-width: 3;
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.ring-track {
-  stroke: var(--segment);
+.level {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  color: var(--text-2);
 }
 
-.ring-value {
-  stroke: var(--accent);
-  stroke-linecap: round;
+.level-visual {
+  display: flex;
 }
 
 .level-bar {
@@ -458,7 +456,7 @@ label .muted {
 .level-bar .segment.target {
   box-shadow:
     0 0 0 2px var(--surface),
-    0 0 0 3px var(--border-strong);
+    0 0 0 3px var(--faint);
 }
 
 .level-bar .segment.target.filled {
@@ -467,19 +465,34 @@ label .muted {
     0 0 0 3px var(--accent);
 }
 
+.due-text,
+.next-check.today {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .due-text {
-  font-size: 0.82rem;
+  font-size: 0.93rem;
+  font-weight: 400;
   color: var(--muted);
 }
 
-.due-text.today,
+.due-text.today {
+  color: var(--text-2);
+}
+
+.next-check {
+  color: var(--text-2);
+}
+
 .next-check.today {
-  color: var(--due);
-  font-weight: 600;
+  color: var(--text);
+  font-weight: 500;
 }
 
 .next-check.none {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .kind-dot {
@@ -499,8 +512,16 @@ label .muted {
 }
 
 .level-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
+}
+
+.level-change .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .level-change.up {
@@ -509,6 +530,11 @@ label .muted {
 
 .level-change.down {
   color: var(--red);
+}
+
+.level-from {
+  font-weight: 400;
+  color: var(--muted);
 }
 
 .banner {
@@ -593,6 +619,12 @@ label .muted {
   flex: 1;
 }
 
+.nav-count {
+  font-size: 0.93rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
 .sidebar .nav-item:hover:not(:disabled),
 .sidebar .nav-subject:hover:not(:disabled) {
   background: color-mix(in srgb, var(--surface) 60%, transparent);
@@ -632,15 +664,15 @@ label .muted {
 
 .nav-subject {
   width: 100%;
-  min-height: 50px;
+  min-height: 52px;
   padding: 0 12px;
-  gap: 10px;
   border-radius: var(--r-sm);
 }
 
 .nav-subject-text {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
 }
 
@@ -706,11 +738,6 @@ label .muted {
   min-height: 44px;
 }
 
-.back-link {
-  align-self: flex-start;
-  min-height: 44px !important;
-}
-
 /* Cards */
 
 .card {
@@ -731,7 +758,7 @@ label .muted {
 }
 
 .card-aside {
-  font-size: 0.84rem;
+  font-size: 0.93rem;
   color: var(--muted);
 }
 
@@ -824,104 +851,91 @@ label .muted {
   font-weight: 500;
 }
 
-.row-count {
-  font-size: 0.9rem;
-  color: var(--muted);
-  white-space: nowrap;
+/* What is due, beside what is coming up. */
+.overview-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.overview-days > .card {
+  flex: 1 1 440px;
+}
+
+.day-list > li,
+.day-done,
+.put-off {
+  border-top: 1px solid var(--border-soft);
 }
 
 .due-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  min-height: 68px;
-  padding: 8px 0;
+  gap: 10px 14px;
+  padding: 14px 0;
 }
 
-.away {
-  flex-shrink: 0;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--r);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--due-softer);
-  color: var(--due);
-  font-family: var(--display);
-  font-weight: 600;
-}
-
-.week {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.day {
+.due-row-text {
+  flex: 1 1 240px;
   min-width: 0;
-  min-height: 150px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: var(--r);
-  border: 1px solid var(--border-soft);
-  background: var(--surface-2);
-}
-
-.day.today {
-  background: var(--due-softer);
-  border-color: var(--due-border);
-}
-
-.day-name {
-  font-size: 0.84rem;
-  font-weight: 600;
   color: var(--text-2);
 }
 
-.day-item {
-  width: 100%;
-  min-height: 0;
-  padding: 5px 7px;
-  border: none;
-  border-radius: 6px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-size: 0.82rem;
-  line-height: 1.3;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  white-space: normal;
-  text-align: left;
+.due-row-text .row-title {
+  color: var(--text);
 }
 
-.day-item:hover:not(:disabled) {
-  background: var(--l2);
-}
-
-.day-item-name,
-.day-item-count {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.day-item-name {
-  font-weight: 600;
-}
-
-.day-item-count {
-  font-weight: 400;
-}
-
-.day-total {
-  margin-top: auto;
-  font-size: 0.78rem;
+.due-row-last {
+  font-size: 0.93rem;
   color: var(--muted);
+}
+
+.due-row-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.day-done {
+  padding: 14px 0;
+  color: var(--text-2);
+}
+
+.put-off {
+  padding-top: 6px;
+  color: var(--muted);
+}
+
+.put-off button {
+  min-height: 40px;
+  margin-left: 12px;
+  padding: 0 4px;
+}
+
+.coming-day {
+  display: flex;
+  gap: 14px;
+  padding: 11px 0;
+}
+
+.coming-date {
+  flex: 0 0 76px;
+  color: var(--muted);
+}
+
+.coming-subjects {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.coming-subject {
+  margin-right: 4px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 .table-scroll {
@@ -931,44 +945,70 @@ label .muted {
 .subject-table {
   width: 100%;
   min-width: 720px;
+  table-layout: fixed;
   border-collapse: collapse;
 }
 
 .subject-table th,
 .subject-table td {
-  padding: 0 14px 0 0;
-  height: 52px;
+  padding: 13px 14px 13px 0;
+  vertical-align: top;
   text-align: left;
   border-bottom: 1px solid var(--border-soft);
 }
 
 .subject-table thead th {
-  height: auto;
-  padding-bottom: 8px;
-  font-size: 0.84rem;
+  padding: 0 14px 10px 0;
+  font-size: 0.93rem;
   font-weight: 500;
-  color: var(--muted);
+  color: var(--text-2);
   border-bottom-color: var(--border);
+}
+
+.subject-table thead th:first-child {
+  width: 20%;
+  vertical-align: bottom;
 }
 
 .subject-table tbody tr:last-child > * {
   border-bottom: none;
 }
 
-.subject-table .num {
-  text-align: right;
-  width: 90px;
+.level-shade {
+  display: block;
+  height: 6px;
+  margin-bottom: 8px;
+  border-radius: 3px;
 }
 
-.subject-table .action {
-  width: 1%;
-  padding-right: 0;
-  text-align: right;
+.level-shade.l1 { background: var(--l1); }
+.level-shade.l2 { background: var(--l2); }
+.level-shade.l3 { background: var(--l3); }
+.level-shade.l4 { background: var(--l4); }
+.level-shade.l5 { background: var(--l5); }
+
+.level-names {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.93rem;
+  line-height: 1.4;
 }
 
-.subject-table .action button {
-  min-height: 34px;
-  padding: 0 14px;
+.level-names > li {
+  display: flex;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+/* In line with the first line of the name. */
+.level-names .due-dot {
+  margin-top: 6px;
+}
+
+.level-more {
+  min-height: 28px !important;
+  font-size: 0.93rem;
 }
 
 .visually-hidden {
@@ -980,17 +1020,13 @@ label .muted {
   white-space: nowrap;
 }
 
-.subject-table .average {
-  font-family: var(--display);
-  font-weight: 600;
-}
-
 .link-row {
-  min-height: 44px;
+  min-height: 0;
+  margin-bottom: 2px;
   padding: 0;
   border: none;
   background: none;
-  font-weight: 500;
+  font-weight: 600;
   white-space: normal;
   text-align: left;
 }
@@ -1000,43 +1036,18 @@ label .muted {
   color: var(--accent);
 }
 
-.level-cells {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.level-cell {
-  width: 28px;
-  height: 22px;
-  border-radius: 5px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--l-ink);
-}
-
-.level-cell.l0 { background: var(--l0); }
-.level-cell.l1 { background: var(--l1); }
-.level-cell.l2 { background: var(--l2); }
-.level-cell.l3 { background: var(--l3); }
-.level-cell.l4 { background: var(--l4); color: var(--accent-text); }
-.level-cell.l5 { background: var(--l5); color: var(--accent-text); }
-
 /* Subject: the map and its sessions */
 
 .map-head,
 .map-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 140px;
-  gap: 0 14px;
+  grid-template-columns: minmax(0, 280px) minmax(140px, 1fr) 130px;
+  gap: 0 18px;
   align-items: center;
 }
 
 .map-head {
-  font-size: 0.84rem;
+  font-size: 0.93rem;
   color: var(--muted);
   padding: 0 0 8px;
   border-bottom: 1px solid var(--border);
@@ -1057,7 +1068,7 @@ label .muted {
 
 .map-area-target {
   font-family: var(--sans);
-  font-size: 0.82rem;
+  font-size: 0.93rem;
   font-weight: 400;
   color: var(--muted);
 }
@@ -1091,6 +1102,7 @@ label .muted {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  font-weight: 500;
 }
 
 .map-name .icon {
@@ -1109,13 +1121,15 @@ label .muted {
 .concept-details {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 2px 0 16px 24px;
+  gap: 14px;
+  padding: 2px 0 18px 24px;
   max-width: 720px;
 }
 
-.scope {
-  color: var(--text-2);
+.concept-facts {
+  margin-top: 2px;
+  font-size: 0.93rem;
+  color: var(--muted);
 }
 
 .history {
@@ -1165,42 +1179,81 @@ label .muted {
 /* How it works */
 
 .curve {
-  width: 100%;
-  max-width: 440px;
   display: block;
-  margin: 4px 0;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 13px;
+  fill: var(--text-2);
+}
+
+.curve-quiet {
+  fill: var(--muted);
+}
+
+.curve-axis,
+.curve-due,
+.curve-tick {
+  stroke-width: 1.5;
 }
 
 .curve-axis {
-  stroke: var(--border);
+  stroke: var(--border-strong);
+}
+
+.curve-due {
+  stroke: var(--faint);
+  stroke-dasharray: 4 5;
+}
+
+.curve-tick {
+  stroke: var(--faint);
 }
 
 .curve-line {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 2.2;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
 }
 
-.curve-dot {
-  fill: var(--current);
+.curve-check {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
 }
 
 .guide-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 18px;
+}
+
+.level-list > li {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+}
+
+.level-list .level-bar {
+  gap: 3px;
+}
+
+.level-list .segment {
+  width: 16px;
+  height: 8px;
 }
 
 .plain-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   color: var(--text-2);
 }
 
 .plain-list li {
   display: grid;
-  grid-template-columns: 3.2em 1fr;
+  grid-template-columns: 52px 1fr;
+  gap: 8px;
 }
 
 .plain-list strong {
@@ -1562,6 +1615,10 @@ label .muted {
   font-weight: 600;
 }
 
+.summary-next {
+  color: var(--text-2);
+}
+
 /* Proposal editor */
 
 .model-chip {
@@ -1801,20 +1858,6 @@ label .muted {
 
   .page {
     padding: 24px 20px 48px;
-  }
-
-  .week {
-    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  }
-
-  .map-head,
-  .map-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .map-head span:last-child,
-  .map-row .next-check {
-    display: none;
   }
 
   .session-header,

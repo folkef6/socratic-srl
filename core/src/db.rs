@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/001_initial.sql"),
     include_str!("schema/002_settings.sql"),
     include_str!("schema/003_reviews.sql"),
+    include_str!("schema/004_put_off.sql"),
 ];
 
 /// Opens (or creates) the database at `path` and applies any pending migrations.

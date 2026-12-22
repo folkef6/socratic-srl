@@ -65,8 +65,11 @@ pub struct Concept {
     /// The chance of passing a check on it when it was read, from 0 to 1. `None` while
     /// it isn't scheduled.
     pub recall: Option<f32>,
-    /// When the concept is next due for a check. `None` while it isn't scheduled.
+    /// When its ratings make the concept due for a check. `None` while it isn't scheduled.
     pub due_at: Option<i64>,
+    /// When its next check is: `due_at`, or later if the learner put the check off
+    /// ([`Library::put_off`]). `None` while it isn't scheduled.
+    pub next_check_at: Option<i64>,
     pub position: i64,
     pub note_path: String,
     pub created_at: i64,
@@ -426,8 +429,8 @@ impl Library {
 
 const SUBJECT_COLUMNS: &str = "id, name, goal, note_path, created_at";
 const AREA_COLUMNS: &str = "id, subject_id, name, target_level, position, note_path, created_at";
-const CONCEPT_COLUMNS: &str =
-    "id, area_id, name, scope, level, fsrs_state, due_at, position, note_path, created_at";
+const CONCEPT_COLUMNS: &str = "id, area_id, name, scope, level, fsrs_state, due_at, position, note_path, created_at, \
+     put_off_until";
 
 fn subject_from_row(row: &Row) -> rusqlite::Result<Subject> {
     Ok(Subject {
@@ -459,6 +462,8 @@ fn concept_from_row(row: &Row) -> rusqlite::Result<Concept> {
         None => None,
     };
     let now = now_ms();
+    let due_at: Option<i64> = row.get(6)?;
+    let put_off_until: Option<i64> = row.get(10)?;
     Ok(Concept {
         id: row.get(0)?,
         area_id: row.get(1)?,
@@ -467,7 +472,8 @@ fn concept_from_row(row: &Row) -> rusqlite::Result<Concept> {
         level: row.get(4)?,
         recall: memory.map(|m| m.recall(now)),
         memory,
-        due_at: row.get(6)?,
+        due_at,
+        next_check_at: due_at.map(|due| put_off_until.map_or(due, |until| due.max(until))),
         position: row.get(7)?,
         note_path: row.get(8)?,
         created_at: row.get(9)?,
@@ -615,7 +621,7 @@ fn move_back(notes: &crate::notes::NotesDir, old: &str, new: &str) -> std::io::R
     }
 }
 
-fn found(changed: usize, kind: &'static str, id: i64) -> Result<()> {
+pub(super) fn found(changed: usize, kind: &'static str, id: i64) -> Result<()> {
     if changed == 0 {
         return Err(Error::NotFound { kind, id });
     }

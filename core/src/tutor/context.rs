@@ -124,7 +124,7 @@ pub(crate) fn in_subject(subject: &Subject, note_path: &str) -> String {
 
 /// "recall 72%, next check due 2026-12-12", or that it isn't scheduled.
 pub(crate) fn schedule(concept: &Concept) -> String {
-    match (concept.due_at, concept.recall) {
+    match (concept.next_check_at, concept.recall) {
         (Some(due), Some(recall)) => format!(
             "recall {:.0}%, next check due {}",
             recall * 100.0,

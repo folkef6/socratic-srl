@@ -34,7 +34,8 @@ pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
 pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings, model_label};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
 pub use today::{
-    DueConcept, DueDay, SubjectChecks, SubjectProgress, Suggestion, SuggestionReason, Today, WEEK,
+    ConceptLevel, DueConcept, DueDay, SubjectChecks, SubjectProgress, Suggestion, SuggestionReason,
+    Today, WEEK,
 };
 
 pub struct Library {
