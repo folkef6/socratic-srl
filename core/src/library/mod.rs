@@ -31,7 +31,7 @@ pub use placement::{AppliedStructure, ProposedArea, ProposedConcept, Structure};
 pub use prerequisites::Prerequisite;
 pub use reviews::{Rated, Review};
 pub use sessions::{Message, NoteEdit, Role, Session, SessionKind};
-pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings};
+pub use settings::{DEFAULT_MODEL, Effort, MODELS, Settings, model_label};
 pub use structure::{Area, AreaMap, Concept, Subject, SubjectMap};
 pub use today::{
     DueConcept, DueDay, SubjectChecks, SubjectProgress, Suggestion, SuggestionReason, Today, WEEK,

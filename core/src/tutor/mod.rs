@@ -14,7 +14,8 @@ use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
 use crate::library::{
-    Concept, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
+    Concept, Effort, Library, Message, NoteEdit, Role, Session, SessionKind, Structure, Subject,
+    model_label,
 };
 use crate::notes::parent;
 use crate::sidecar::{FromSidecar, Sidecar, SidecarCommand, ToSidecar};
@@ -111,6 +112,18 @@ pub struct SessionView {
     pub running: bool,
     /// A proposed structure waiting for the learner.
     pub proposal: Option<Structure>,
+    /// The model the running conversation was started with. Settings changed since
+    /// apply from the next start or resume.
+    pub model: Option<SessionModel>,
+}
+
+/// The model and effort a running session uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionModel {
+    pub id: String,
+    /// The model's name for the screen, such as "Opus 5.5".
+    pub label: String,
+    pub effort: Effort,
 }
 
 /// A session whose conversation is running.
@@ -118,6 +131,7 @@ struct Live {
     to_ui: mpsc::UnboundedSender<TutorEvent>,
     /// A proposed structure waiting for the learner, with the tool call to answer.
     proposal: Option<(String, Structure)>,
+    model: SessionModel,
 }
 
 type LiveSessions = Arc<Mutex<HashMap<i64, Live>>>;
@@ -329,9 +343,13 @@ impl Tutor {
             Some(path) => Some(library.notes().read(path)?),
             None => None,
         };
-        let (running, proposal) = match lock(&self.live).get(&session_id) {
-            Some(live) => (true, live.proposal.as_ref().map(|(_, s)| s.clone())),
-            None => (false, None),
+        let (running, proposal, model) = match lock(&self.live).get(&session_id) {
+            Some(live) => (
+                true,
+                live.proposal.as_ref().map(|(_, s)| s.clone()),
+                Some(live.model.clone()),
+            ),
+            None => (false, None, None),
         };
         Ok(SessionView {
             messages: library.messages(session_id)?,
@@ -343,6 +361,7 @@ impl Tutor {
             note,
             running,
             proposal,
+            model,
         })
     }
 
@@ -370,6 +389,11 @@ impl Tutor {
                 Live {
                     to_ui: to_ui.clone(),
                     proposal: None,
+                    model: SessionModel {
+                        label: model_label(&settings.model).to_owned(),
+                        id: settings.model.clone(),
+                        effort: settings.effort,
+                    },
                 },
             );
         }

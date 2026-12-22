@@ -1564,6 +1564,15 @@ label .muted {
 
 /* Proposal editor */
 
+.model-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

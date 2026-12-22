@@ -134,7 +134,11 @@ export type SessionView = {
   note: string | null;
   running: boolean;
   proposal: Structure | null;
+  /** The model the running conversation was started with; null when it isn't running. */
+  model: SessionModel | null;
 };
+
+export type SessionModel = { id: string; label: string; effort: Effort };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Settings = { model: string; effort: Effort; desired_retention: number };

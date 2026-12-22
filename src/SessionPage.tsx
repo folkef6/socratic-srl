@@ -64,7 +64,10 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
           continued.current = true;
           api
             .resumeSession(sessionId)
-            .then(() => dispatch({ type: "resumed" }))
+            .then(() => {
+              dispatch({ type: "resumed" });
+              refresh();
+            })
             .catch((e) => dispatch({ type: "failed", error: errorText(e) }));
         }
       })
@@ -94,7 +97,10 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
   const reconnect = () =>
     act(
       () => api.resumeSession(sessionId),
-      () => dispatch({ type: "resumed" }),
+      () => {
+        dispatch({ type: "resumed" });
+        refresh();
+      },
     );
   // The tutor's turn can be stopped while it writes, thinks or uses tools, but not while
   // it waits for the learner to answer a proposed map.
@@ -141,6 +147,15 @@ export function SessionPage({ sessionId, go }: { sessionId: number; go: Go }) {
         </button>
         <SessionTitle state={state} />
         <span className="spacer" />
+        {status === "running" && view.model && (
+          <span
+            className="model-chip"
+            title={`${view.model.id}, ${view.model.effort} effort. Change it in Settings: it applies when a session starts or is reconnected.`}
+          >
+            {view.model.label}
+            <span className="muted"> · {view.model.effort}</span>
+          </span>
+        )}
         {status === "ended" && (
           <button className="ghost" onClick={() => setShowTranscript(!showTranscript)}>
             {showTranscript ? "Show summary" : "Show conversation"}

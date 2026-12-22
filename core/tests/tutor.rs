@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use socratic_srl_core::library::{Library, ProposedConcept, Role, SessionKind};
+use socratic_srl_core::library::{Effort, Library, ProposedConcept, Role, SessionKind};
 use socratic_srl_core::sidecar::SidecarCommand;
 use socratic_srl_core::tutor::{
     Change, ProposalAnswer, Tutor, TutorConfig, TutorEvent, TutorEvents,
@@ -450,4 +450,46 @@ async fn interrupting_stops_the_turn_and_keeps_the_session() {
     f.tutor.send(session.id, "hello").await.unwrap();
     assert_eq!(turn(&mut events).await, "echo: hello");
     assert!(f.tutor.is_running(session.id));
+}
+
+#[tokio::test]
+async fn a_session_shows_the_model_it_was_started_with() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::DeepDive, &[f.closures])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+    let model = f.tutor.view(session.id).unwrap().model.unwrap();
+    assert_eq!(
+        (model.id.as_str(), model.label.as_str()),
+        ("claude-opus-5-5", "Opus 5.5")
+    );
+    assert_eq!(model.effort, Effort::Medium);
+
+    // A changed setting leaves the running session alone; it applies on resume.
+    {
+        let mut library = f.library.lock().unwrap();
+        let mut settings = library.settings().unwrap();
+        settings.model = "claude-sonnet-5-5".into();
+        settings.effort = Effort::High;
+        library.set_settings(&settings).unwrap();
+    }
+    assert_eq!(
+        f.tutor.view(session.id).unwrap().model.unwrap().label,
+        "Opus 5.5"
+    );
+
+    f.tutor.stop(session.id).await.unwrap();
+    assert_eq!(next(&mut events).await, TutorEvent::Closed { error: None });
+    assert_eq!(f.tutor.view(session.id).unwrap().model, None, "not running");
+
+    let mut events = f.tutor.resume(session.id).await.unwrap();
+    turn(&mut events).await;
+    let model = f.tutor.view(session.id).unwrap().model.unwrap();
+    assert_eq!(
+        (model.label.as_str(), model.effort),
+        ("Sonnet 5.5", Effort::High)
+    );
 }

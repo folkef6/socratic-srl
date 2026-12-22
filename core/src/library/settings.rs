@@ -18,6 +18,14 @@ pub const MODELS: &[(&str, &str)] = &[
     ("claude-haiku-5-5", "Haiku 5.5"),
 ];
 
+/// A model's name for the screen: its label if it is offered, otherwise its id.
+pub fn model_label(id: &str) -> &str {
+    MODELS
+        .iter()
+        .find(|(model, _)| *model == id)
+        .map_or(id, |(_, label)| label)
+}
+
 /// The model for sessions: strict, honest judgement of answers is the core of the app.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 
@@ -169,6 +177,12 @@ mod tests {
         assert_eq!(saved.effort, Effort::High);
         assert_eq!(saved.desired_retention, 0.85);
         assert_eq!(library.settings().unwrap(), saved);
+    }
+
+    #[test]
+    fn models_are_shown_by_label_or_else_by_id() {
+        assert_eq!(model_label("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_label("claude-something-new"), "claude-something-new");
     }
 
     #[test]
