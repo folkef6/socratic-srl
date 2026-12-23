@@ -97,7 +97,9 @@ export function Home({ today, go, reload }: { today: Today | null; go: Go; reloa
 
           <div className="overview-days">
             <Card title="Due today">
-              <p className="card-lead">Least likely to be remembered first. Skip any: nothing is locked.</p>
+              {(today.checks.length > 0 || today.put_off.length > 0) && (
+                <p className="card-lead">Least likely to be remembered first. Skip any: nothing is locked.</p>
+              )}
               {today.checks.length > 0 && (
                 <ul className="day-list">
                   {today.checks.map((checks) => (
@@ -192,7 +194,7 @@ function DueRow({
     <li className="due-row">
       <div className="due-row-text">
         <p className="row-title">{subject.name}</p>
-        <p>{concepts.map((c) => c.name).join(", ")}</p>
+        <p>{firstFew(concepts.map((c) => c.name))}</p>
         {lastReview !== undefined && <p className="due-row-last">Last checked {formatAgo(lastReview)}</p>}
       </div>
       <div className="due-row-actions">
@@ -216,8 +218,14 @@ function DueRow({
 function putOffNames(today: Today): string {
   const stillDue = new Set(today.checks.map((checks) => checks.subject.id));
   return groupBySubject(today.put_off)
-    .map(({ id, name, concepts }) => (stillDue.has(id) ? concepts.join(", ") : name))
+    .map(({ id, name, concepts }) => (stillDue.has(id) ? firstFew(concepts) : name))
     .join(", ");
+}
+
+/** "A, B", or "A, B, C and 13 more" where the whole list would fill the card. */
+function firstFew(names: string[]): string {
+  const more = names.length - 3;
+  return more > 1 ? `${names.slice(0, 3).join(", ")} and ${more} more` : names.join(", ");
 }
 
 function groupBySubject(due: DueConcept[]): { id: number; name: string; concepts: string[] }[] {
@@ -241,7 +249,7 @@ function ComingUp({ days }: { days: DueDay[] }) {
             {day.concepts.length === 0 && <p className="muted">Nothing due</p>}
             {groupBySubject(day.concepts).map(({ id, name, concepts }) => (
               <p key={id}>
-                <span className="coming-subject">{name}</span> <span>{concepts.join(", ")}</span>
+                <span className="coming-subject">{name}</span> <span>{firstFew(concepts)}</span>
               </p>
             ))}
           </div>

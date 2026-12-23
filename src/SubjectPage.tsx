@@ -5,13 +5,16 @@ import {
   errorText,
   formatAgo,
   KIND_LABELS,
+  listNames,
   plural,
   SCHEDULED_FROM,
   shortDate,
   type Concept,
   type Session,
   type SessionRecord,
+  type SubjectChecks,
   type SubjectMap,
+  type Suggestion,
   type Today,
 } from "./api.ts";
 import type { Go } from "./App.tsx";
@@ -67,6 +70,7 @@ export function SubjectPage({
       return next;
     });
   const startPlacement = () => start(() => api.startSession(subjectId, "placement", []));
+  const startCheck = () => start(() => api.startCheck(subjectId));
   const startDeepDive = (concept: Concept) => start(() => api.startSession(subjectId, "deep_dive", [concept.id]));
 
   if (!map) {
@@ -77,7 +81,7 @@ export function SubjectPage({
   const names = new Map(concepts.map((c) => [c.id, c.name]));
   const prerequisitesOf = (concept: Concept) =>
     map.prerequisites.filter((p) => p.child_id === concept.id).map((p) => names.get(p.parent_id) ?? "?");
-  const due = today?.checks.find((c) => c.subject.id === subjectId)?.concepts.length ?? 0;
+  const checks = today?.checks.find((c) => c.subject.id === subjectId);
   const learned = concepts.some((c) => c.level >= SCHEDULED_FROM);
   const suggestion = today?.suggestions.find((s) => s.subject.id === subjectId);
   const lastSession = history[0]?.session.started_at;
@@ -95,35 +99,17 @@ export function SubjectPage({
         </div>
         {map.areas.length > 0 && (
           <div className="actions">
-            {due > 0 ? (
-              <button className="primary" disabled={starting} onClick={() => start(() => api.startCheck(subjectId))}>
-                Check {plural(due, "due concept")}
-              </button>
-            ) : (
+            {today && !checks && (
               <button
                 disabled={starting || !learned}
                 title={
                   learned
-                    ? "Nothing is due: checks the 3 concepts you're least likely to remember now"
-                    : `Nothing to check yet: checks start once a concept reaches level ${SCHEDULED_FROM}`
+                    ? "Checks the 3 concepts you're least likely to remember now"
+                    : "Nothing to check yet: checks start once you can follow along"
                 }
-                onClick={() => start(() => api.startCheck(subjectId))}
+                onClick={startCheck}
               >
                 Quick check
-              </button>
-            )}
-            {suggestion && (
-              <button
-                className={due > 0 ? undefined : "primary"}
-                disabled={starting}
-                title={
-                  suggestion.why === "failed_check"
-                    ? "Its latest check didn't go well"
-                    : "The next concept below its target, with what it builds on in place"
-                }
-                onClick={() => startDeepDive(suggestion.concept)}
-              >
-                Learn next: {suggestion.concept.name}
               </button>
             )}
             <button className="ghost" disabled={starting} onClick={startPlacement}>
@@ -144,59 +130,89 @@ export function SubjectPage({
           </Empty>
         </Card>
       ) : (
-        <Card title="Map" aside="The outlined step is your target">
-          <div className="map-head" aria-hidden="true">
-            <span>Concept</span>
-            <span>Level</span>
-            <span>Next check</span>
-          </div>
-          {map.areas.map((area) => (
-            <section key={area.id} className="map-area" aria-label={area.name}>
-              <h3 className="map-area-head">
-                {area.name}
-                <span className="map-area-target">
-                  {area.concepts.filter((c) => c.level >= area.target_level).length} of {area.concepts.length} at the
-                  target
-                </span>
-              </h3>
-              {area.concepts.length === 0 ? (
-                <p className="muted small map-empty">No concepts yet.</p>
-              ) : (
-                <ul className="map-concepts">
-                  {area.concepts.map((concept) => {
-                    const expanded = open.has(concept.id);
-                    return (
-                      <li key={concept.id} className={expanded ? "open" : undefined}>
-                        <button
-                          className="map-row"
-                          aria-expanded={expanded}
-                          onClick={() => toggle(concept.id)}
-                        >
-                          <span className="map-name">
-                            <Icon name="chevron" />
-                            {concept.name}
-                          </span>
-                          <LevelWithMeaning level={concept.level} target={area.target_level} />
-                          <NextCheck concept={concept} />
-                        </button>
-                        {expanded && (
-                          <ConceptDetails
-                            concept={concept}
-                            prerequisites={prerequisitesOf(concept)}
-                            disabled={starting}
-                            onDeepDive={() => startDeepDive(concept)}
-                            onCheck={() => start(() => api.startSession(subjectId, "check", [concept.id]))}
-                            onLater={() => putOff(concept)}
-                          />
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          ))}
-        </Card>
+        <>
+          {(checks || suggestion) && (
+            <Card title="Suggested">
+              <ul className="suggestions">
+                {checks && (
+                  <SuggestionRow
+                    title={checkTitle(checks)}
+                    why={checkReason(checks)}
+                    action="Check"
+                    label={checkTitle(checks)}
+                    primary
+                    disabled={starting}
+                    onStart={startCheck}
+                  />
+                )}
+                {suggestion && (
+                  <SuggestionRow
+                    title={`Learn next: ${suggestion.concept.name}`}
+                    why={deepDiveReason(suggestion)}
+                    action="Deep dive"
+                    label={`Deep dive into ${suggestion.concept.name}`}
+                    primary={!checks}
+                    disabled={starting}
+                    onStart={() => startDeepDive(suggestion.concept)}
+                  />
+                )}
+              </ul>
+            </Card>
+          )}
+          <Card title="Map" aside="The outlined step is your target">
+            <div className="map-head" aria-hidden="true">
+              <span>Concept</span>
+              <span>Level</span>
+              <span>Next check</span>
+            </div>
+            {map.areas.map((area) => (
+              <section key={area.id} className="map-area" aria-label={area.name}>
+                <h3 className="map-area-head">
+                  {area.name}
+                  <span className="map-area-target">
+                    {area.concepts.filter((c) => c.level >= area.target_level).length} of {area.concepts.length} at the
+                    target
+                  </span>
+                </h3>
+                {area.concepts.length === 0 ? (
+                  <p className="muted small map-empty">No concepts yet.</p>
+                ) : (
+                  <ul className="map-concepts">
+                    {area.concepts.map((concept) => {
+                      const expanded = open.has(concept.id);
+                      return (
+                        <li key={concept.id} className={expanded ? "open" : undefined}>
+                          <button
+                            className="map-row"
+                            aria-expanded={expanded}
+                            onClick={() => toggle(concept.id)}
+                          >
+                            <span className="map-name">
+                              <Icon name="chevron" />
+                              {concept.name}
+                            </span>
+                            <LevelWithMeaning level={concept.level} target={area.target_level} />
+                            <NextCheck concept={concept} />
+                          </button>
+                          {expanded && (
+                            <ConceptDetails
+                              concept={concept}
+                              prerequisites={prerequisitesOf(concept)}
+                              disabled={starting}
+                              onDeepDive={() => startDeepDive(concept)}
+                              onCheck={() => start(() => api.startSession(subjectId, "check", [concept.id]))}
+                              onLater={() => putOff(concept)}
+                            />
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            ))}
+          </Card>
+        </>
       )}
 
       {history.length > 0 && (
@@ -216,6 +232,61 @@ export function SubjectPage({
       )}
     </div>
   );
+}
+
+/** Something to do next in the subject, with the reason in view. */
+function SuggestionRow({
+  title,
+  why,
+  action,
+  label,
+  primary,
+  disabled,
+  onStart,
+}: {
+  title: string;
+  why: string;
+  action: string;
+  /** What the button does, for when it is read without the row. */
+  label: string;
+  primary: boolean;
+  disabled: boolean;
+  onStart: () => void;
+}) {
+  return (
+    <li>
+      <div className="suggestion-text">
+        <p className="row-title">{title}</p>
+        <p>{why}</p>
+      </div>
+      <button className={primary ? "primary" : undefined} aria-label={label} disabled={disabled} onClick={onStart}>
+        {action}
+      </button>
+    </li>
+  );
+}
+
+const checkTitle = ({ concepts }: SubjectChecks) =>
+  `Check ${concepts.length === 1 ? concepts[0].name : plural(concepts.length, "due concept")}`;
+
+function checkReason({ concepts, failed }: SubjectChecks): string {
+  if (concepts.length === 1) {
+    if (failed.length > 0) return "The last check on it didn't go well.";
+    const last = concepts[0].memory?.last_review_at;
+    return last === undefined ? "Due today." : `Last checked ${formatAgo(last)}.`;
+  }
+  const names = `${listNames(concepts.map((c) => c.name))}.`;
+  if (failed.length === 0) return names;
+  const failedNames = concepts.filter((c) => failed.includes(c.id)).map((c) => c.name);
+  const which = failed.length === concepts.length ? "them" : listNames(failedNames);
+  return `${names} The last ${failed.length === 1 ? "check" : "checks"} on ${which} didn't go well.`;
+}
+
+function deepDiveReason({ why, knows_prerequisites }: Suggestion): string {
+  if (why === "failed_check") return "The last check on it didn't go well.";
+  return knows_prerequisites
+    ? "The next concept below your target, and you already know what it builds on."
+    : "The next concept below your target.";
 }
 
 /** What came of a session, in a few words. */

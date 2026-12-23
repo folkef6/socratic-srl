@@ -151,8 +151,19 @@ export type SettingsView = {
   retention_range: [number, number];
 };
 
-export type SubjectChecks = { subject: Subject; concepts: Concept[] };
-export type Suggestion = { subject: Subject; concept: Concept; why: "failed_check" | "next_up" };
+export type SubjectChecks = {
+  subject: Subject;
+  concepts: Concept[];
+  /** Which of the concepts failed their latest check. */
+  failed: number[];
+};
+export type Suggestion = {
+  subject: Subject;
+  concept: Concept;
+  why: "failed_check" | "next_up";
+  /** Whether it builds on other concepts, all of them at "can do with help" or above. */
+  knows_prerequisites: boolean;
+};
 /** A concept in the overview's table. `due`: its check is due today, or overdue. */
 export type ConceptLevel = { id: number; name: string; level: number; due: boolean };
 export type SubjectProgress = {
@@ -287,6 +298,13 @@ export function greeting(now = new Date()): string {
 }
 
 export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "A", "A and B", "A, B and C", "A, B, C and 2 more". */
+export function listNames(names: string[]): string {
+  const shown = names.slice(0, 3);
+  const last = names.length > shown.length ? `${names.length - shown.length} more` : shown.pop();
+  return shown.length > 0 ? `${shown.join(", ")} and ${last}` : (last ?? "");
+}
 
 export const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 

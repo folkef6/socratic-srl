@@ -27,7 +27,8 @@ pub struct Today {
     /// so that they can be brought back. Without those in an unfinished session, like
     /// `checks`.
     pub put_off: Vec<DueConcept>,
-    /// The deep dive to do next in each subject that has one.
+    /// The deep dive to do next in each subject that has one. None where the concept is
+    /// due for a check today: the check covers it.
     pub suggestions: Vec<Suggestion>,
     /// Every subject with its concepts' levels, by name.
     pub subjects: Vec<SubjectProgress>,
@@ -40,6 +41,8 @@ pub struct Today {
 pub struct SubjectChecks {
     pub subject: Subject,
     pub concepts: Vec<Concept>,
+    /// Which of the concepts failed their latest check, in the same order.
+    pub failed: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -47,6 +50,8 @@ pub struct Suggestion {
     pub subject: Subject,
     pub concept: Concept,
     pub why: SuggestionReason,
+    /// Whether it builds on other concepts, all of them in place.
+    pub knows_prerequisites: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -54,7 +59,7 @@ pub struct Suggestion {
 pub enum SuggestionReason {
     /// Its latest check failed (design.md §8: "a failed check suggests a deep dive").
     FailedCheck,
-    /// It is below its area's target, and what it builds on is in place.
+    /// It is the next one below its area's target, going by what it builds on.
     NextUp,
 }
 
@@ -192,9 +197,15 @@ impl Library {
                     .cloned()
                     .collect();
                 concepts.sort_by(|a, b| recall(a).total_cmp(&recall(b)).then(a.id.cmp(&b.id)));
+                let failed = concepts
+                    .iter()
+                    .map(|c| c.id)
+                    .filter(|id| latest_ratings.get(id) == Some(&Rating::Again))
+                    .collect();
                 (!concepts.is_empty()).then(|| SubjectChecks {
                     subject: map.subject.clone(),
                     concepts,
+                    failed,
                 })
             })
             .collect();
@@ -204,17 +215,21 @@ impl Library {
                 .then(a.subject.id.cmp(&b.subject.id))
         });
 
-        let put_off = maps
+        let put_off: Vec<DueConcept> = maps
             .iter()
             .flat_map(|map| concepts_of(map).map(move |c| (map, c)))
             .filter(|(_, c)| put_off_past(c, day_end) && !busy.contains(&c.id))
             .map(|(map, c)| due_concept(map, c))
             .collect();
 
-        let excluded: HashSet<i64> = busy.union(&dived_today).copied().collect();
+        let excluded: HashSet<i64> = busy
+            .into_iter()
+            .chain(dived_today)
+            .chain(put_off.iter().map(|c| c.concept_id))
+            .collect();
         let suggestions = maps
             .iter()
-            .filter_map(|map| suggest(map, &excluded, &latest_ratings))
+            .filter_map(|map| suggest(map, day_end, &excluded, &latest_ratings))
             .collect();
         let subjects = maps
             .iter()
@@ -344,17 +359,22 @@ fn week(maps: &[SubjectMap], calendar: &Calendar, now: i64) -> Vec<DueDay> {
 }
 
 /// The concept to deep-dive into next in a subject: one whose latest check failed, or
-/// else the first below its area's target whose prerequisites are in place, in map order.
+/// else the first below its area's target, in map order, with those whose prerequisites
+/// are in place ahead of the rest. `None` when that concept is due for a check today:
+/// the check covers it.
 fn suggest(
     map: &SubjectMap,
+    day_end: i64,
     excluded: &HashSet<i64>,
     latest_ratings: &HashMap<i64, Rating>,
 ) -> Option<Suggestion> {
     let levels: HashMap<i64, Level> = concepts_of(map).map(|c| (c.id, c.level)).collect();
+    let prerequisites = |concept: &Concept| {
+        let id = concept.id;
+        map.prerequisites.iter().filter(move |e| e.child_id == id)
+    };
     let unready_prerequisites = |concept: &Concept| {
-        map.prerequisites
-            .iter()
-            .filter(|edge| edge.child_id == concept.id)
+        prerequisites(concept)
             .filter(|edge| {
                 levels
                     .get(&edge.parent_id)
@@ -385,12 +405,15 @@ fn suggest(
                 *order,
             )
         })
-        .map(|(_, pair)| pair)?;
+        .map(|(_, pair)| pair)
+        .filter(|(concept, _)| !due_before(concept, day_end))?;
 
     Some(Suggestion {
         subject: map.subject.clone(),
         concept: concept.clone(),
         why,
+        knows_prerequisites: prerequisites(concept).count() > 0
+            && unready_prerequisites(concept) == 0,
     })
 }
 
@@ -609,6 +632,115 @@ mod tests {
             .unwrap();
         let today = f.library.today().unwrap();
         assert_eq!(today.suggestions[0].concept.id, base);
+    }
+
+    #[test]
+    fn a_failed_concept_is_suggested_until_its_check_is_due() {
+        let mut f = fixture(2);
+        let failed = f.concepts[1];
+        let now = now_ms();
+        // A concept known for a while, so that failing it leaves a gap of some days.
+        f.library
+            .rate_concept_at(failed, None, Rating::Good, "x", now - 80 * DAY)
+            .unwrap();
+        f.library
+            .rate_concept_at(failed, None, Rating::Good, "x", now - 70 * DAY)
+            .unwrap();
+        f.library
+            .rate_concept_at(failed, None, Rating::Again, "lost it", now)
+            .unwrap();
+        let due = f.library.concept(failed).unwrap().due_at.unwrap();
+        let suggested = |at: i64| f.library.today_at(at).unwrap().suggestions;
+
+        assert!(due > now + 2 * DAY);
+        for at in [now, due - 1] {
+            assert_eq!(suggested(at)[0].concept.id, failed);
+            assert_eq!(suggested(at)[0].why, SuggestionReason::FailedCheck);
+        }
+        // Then the check covers it, and nothing takes its place.
+        assert!(suggested(due).is_empty());
+        let checks = f.library.today_at(due).unwrap().checks;
+        assert_eq!(checks[0].failed, vec![failed]);
+    }
+
+    #[test]
+    fn a_concept_due_today_is_not_suggested_for_a_deep_dive() {
+        let mut f = fixture(2);
+        f.library
+            .rate_concept_at(f.concepts[0], None, Rating::Good, "x", now_ms() - 400 * DAY)
+            .unwrap();
+        // The next below its target, but its check comes first.
+        assert!(f.library.today().unwrap().suggestions.is_empty());
+    }
+
+    #[test]
+    fn a_concept_put_off_makes_way_for_the_next_suggestion() {
+        let mut f = fixture(2);
+        let (failed, next) = (f.concepts[0], f.concepts[1]);
+        f.library
+            .rate_concept_at(failed, None, Rating::Again, "x", now_ms() - 400 * DAY)
+            .unwrap();
+        f.library.put_off(&[failed]).unwrap();
+        let suggestions = f.library.today().unwrap().suggestions;
+        assert_eq!(suggestions[0].concept.id, next);
+        assert_eq!(suggestions[0].why, SuggestionReason::NextUp);
+    }
+
+    #[test]
+    fn checks_say_which_concepts_failed_their_latest_check() {
+        let mut f = fixture(3);
+        make_due(&mut f);
+        let now = now_ms();
+        let [failed, recovered, _] = f.concepts[..] else {
+            unreachable!()
+        };
+        for (id, rating, ago) in [
+            (failed, Rating::Again, 300),
+            (recovered, Rating::Again, 300),
+            (recovered, Rating::Good, 290),
+        ] {
+            f.library
+                .rate_concept_at(id, None, rating, "x", now - ago * DAY)
+                .unwrap();
+        }
+        let checks = &f.library.today().unwrap().checks[0];
+        assert_eq!(checks.concepts.len(), 3);
+        assert_eq!(checks.failed, vec![failed]);
+    }
+
+    #[test]
+    fn a_suggestion_says_whether_what_it_builds_on_is_known() {
+        let mut f = fixture(2);
+        let (base, built) = (f.concepts[0], f.concepts[1]);
+        let suggestion = |f: &Fixture| f.library.today().unwrap().suggestions.remove(0);
+        // `base` builds on nothing, so there is nothing to say about it.
+        assert_eq!(suggestion(&f).concept.id, base);
+        assert!(!suggestion(&f).knows_prerequisites);
+
+        // At its target, `base` leaves `built` as the next, with `base` in place.
+        f.library.add_prerequisite(base, built).unwrap();
+        f.library
+            .set_level(base, Level::MAX, "mastered", None)
+            .unwrap();
+        assert_eq!(suggestion(&f).concept.id, built);
+        assert!(suggestion(&f).knows_prerequisites);
+    }
+
+    #[test]
+    fn a_suggestion_can_build_on_something_not_known_yet() {
+        let mut f = fixture(2);
+        let (base, built) = (f.concepts[0], f.concepts[1]);
+        f.library.add_prerequisite(base, built).unwrap();
+        f.library
+            .set_level(base, Level::new(2).unwrap(), "shaky", None)
+            .unwrap();
+        // `base` had its deep dive today, so only `built` is left to suggest.
+        f.library
+            .create_session(f.subject, SessionKind::DeepDive, &[base])
+            .unwrap();
+        let suggestion = &f.library.today().unwrap().suggestions[0];
+        assert_eq!(suggestion.concept.id, built);
+        assert!(!suggestion.knows_prerequisites);
     }
 
     #[test]

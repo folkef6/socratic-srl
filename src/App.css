@@ -764,7 +764,6 @@ label .muted {
 
 .card-lead {
   color: var(--text-2);
-  font-size: 0.93rem;
   margin: -6px 0 12px;
 }
 
@@ -774,7 +773,6 @@ label .muted {
 
 .card-foot {
   margin-top: 14px;
-  font-size: 0.9rem;
   color: var(--muted);
 }
 
@@ -834,7 +832,7 @@ label .muted {
 
 .row-title {
   font-weight: 600;
-  font-size: 0.98rem;
+  font-size: 1.07rem;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1036,12 +1034,39 @@ label .muted {
   color: var(--accent);
 }
 
-/* Subject: the map and its sessions */
+/* Subject: what to do next, the map, and its sessions */
+
+.suggestions > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.suggestions > li:last-child {
+  padding-bottom: 0;
+}
+
+.suggestions .primary {
+  min-height: 44px;
+}
+
+.suggestion-text {
+  flex: 1 1 320px;
+  min-width: 0;
+  color: var(--text-2);
+}
+
+.suggestion-text .row-title {
+  color: var(--text);
+}
 
 .map-head,
 .map-row {
   display: grid;
-  grid-template-columns: minmax(0, 280px) minmax(140px, 1fr) 130px;
+  grid-template-columns: minmax(0, 280px) minmax(150px, 1fr) 130px;
   gap: 0 18px;
   align-items: center;
 }
@@ -1061,9 +1086,9 @@ label .muted {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 12px;
-  padding: 18px 0 6px;
-  font-size: 0.95rem;
+  gap: 2px 12px;
+  padding: 20px 0 6px;
+  font-size: 1.07rem;
 }
 
 .map-area-target {
@@ -1080,7 +1105,7 @@ label .muted {
 .map-row {
   width: 100%;
   min-height: 48px;
-  padding: 0;
+  padding: 8px 0;
   border: none;
   border-radius: 0;
   background: none;
@@ -1134,7 +1159,7 @@ label .muted {
 
 .history {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: 10px;
 }
 
