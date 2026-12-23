@@ -66,7 +66,6 @@ export function reduce(state: SessionState, action: Action): SessionState {
     case "loaded": {
       const { view } = action;
       const status = statusOf(view.session, view.running);
-      const last = view.messages.at(-1);
       return {
         ...state,
         view,
@@ -76,8 +75,7 @@ export function reduce(state: SessionState, action: Action): SessionState {
         proposal: view.proposal,
         status,
         note: view.note,
-        // A running session whose last word was the learner's is waiting for the tutor.
-        tutorTurn: status === "running" && !view.proposal && (!last || last.role === "user"),
+        tutorTurn: status === "running" && !view.proposal && view.tutor_turn,
       };
     }
     case "refreshed":
@@ -134,10 +132,12 @@ function applyEvent(state: SessionState, event: TutorEvent): SessionState {
         streaming: "",
         tutorTurn: false,
         stopping: false,
+        // A map proposed just as the turn was stopped has nobody waiting for the answer.
+        proposal: null,
       };
     }
     case "turn_failed":
-      return { ...state, streaming: "", tutorTurn: false, stopping: false, error: event.error };
+      return { ...state, streaming: "", tutorTurn: false, stopping: false, proposal: null, error: event.error };
     case "error":
       return { ...state, error: event.error };
     case "change": {

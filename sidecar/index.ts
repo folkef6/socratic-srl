@@ -20,7 +20,8 @@
 //   {"type":"turn_failed","session":1,"error":"..."}
 //   {"type":"tool_call","session":1,"call":"<id>","name":"set_level","input":{...}}
 //   {"type":"note_edited","session":1,"path":"/abs","old_string":"...","new_string":"..."}
-//   {"type":"closed","session":1,"error":null|"..."}        the session's query has ended
+//   {"type":"closed","session":1,"error":null|"...",        the session's query has ended
+//    "resume_failed":false}                                 true: Claude refused to continue `resume`
 //
 // `opening` is sent to Claude as the first user message, so the tutor speaks first. It
 // is an instruction from the app, not something the learner said.
@@ -103,6 +104,10 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 type Session = {
   inbox: Inbox;
   query: Query;
+  /** Whether this continues an earlier conversation. */
+  resuming: boolean;
+  /** Whether Claude Code took the conversation on, by reporting its first `init`. */
+  started: boolean;
   /** Whether the tutor's turn is under way: from a message to the turn's result. */
   busy: boolean;
   /** Whether the learner stopped the turn under way, so its result is no failure. */
@@ -111,18 +116,47 @@ type Session = {
 const sessions = new Map<number, Session>();
 
 /** Tool calls waiting for Rust's answer, by call id. */
-const pendingCalls = new Map<string, (answer: ToolAnswer) => void>();
+const pendingCalls = new Map<string, { session: number; resolve: (answer: ToolAnswer) => void }>();
 let nextCall = 0;
 
 function callRust(session: number, name: string, input: Record<string, unknown>) {
   const call = String(nextCall++);
   send({ type: "tool_call", session, call, name, input });
-  return new Promise<ToolAnswer>((resolve) => pendingCalls.set(call, resolve));
+  return new Promise<ToolAnswer>((resolve) => pendingCalls.set(call, { session, resolve }));
+}
+
+/** Forgets a session's calls still waiting when its turn ends: Claude no longer is. */
+function dropPendingCalls(session: number) {
+  for (const [call, pending] of pendingCalls) {
+    if (pending.session === session) pendingCalls.delete(call);
+  }
+}
+
+/** Reports a session that has ended, or that never got going. */
+function sendClosed(session: number, error: string | null, resumeFailed = false) {
+  send({ type: "closed", session, error, resume_failed: resumeFailed });
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/**
+ * The environment Claude Code runs in: this process's, without what would take a session
+ * off the learner's subscription, or bring in their own Claude Code memory.
+ */
+function claudeEnv() {
+  // Either of these is used ahead of the login when it is set.
+  const { ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ...env } = process.env;
+  return {
+    ...env,
+    // Auto-memory is loaded whatever `settingSources` says.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    CLAUDE_AGENT_SDK_CLIENT_APP: "socratic-srl/0.1.0",
+  };
 }
 
 function start(req: Extract<Incoming, { type: "start" }>) {
   if (sessions.has(req.session)) {
-    send({ type: "closed", session: req.session, error: "the session is already running" });
+    sendClosed(req.session, "the session is already running");
     return;
   }
   const notesRoot = realpathSync(req.notes_dir);
@@ -184,10 +218,17 @@ function start(req: Extract<Incoming, { type: "start" }>) {
       }),
       includePartialMessages: true,
       resume: req.resume ?? undefined,
-      env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "socratic-srl/0.1.0" },
+      env: claudeEnv(),
     },
   });
-  const session: Session = { inbox, query: q, busy: true, interrupted: false };
+  const session: Session = {
+    inbox,
+    query: q,
+    resuming: req.resume !== null,
+    started: false,
+    busy: true,
+    interrupted: false,
+  };
   sessions.set(req.session, session);
   void run(req.session, session);
 }
@@ -201,10 +242,11 @@ async function run(id: number, session: Session) {
       parts = handle(id, session, message, parts);
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = errorText(err);
   } finally {
     sessions.delete(id);
-    send({ type: "closed", session: id, error });
+    dropPendingCalls(id);
+    sendClosed(id, error, error !== null && session.resuming && !session.started);
   }
 }
 
@@ -213,6 +255,7 @@ function handle(session: number, state: Session, message: SDKMessage, parts: str
   switch (message.type) {
     case "system":
       if (message.subtype === "init") {
+        state.started = true;
         send({ type: "started", session, sdk_session_id: message.session_id });
       }
       return parts;
@@ -236,15 +279,20 @@ function handle(session: number, state: Session, message: SDKMessage, parts: str
     }
     case "result":
       state.busy = false;
+      dropPendingCalls(session);
       if (state.interrupted) {
         // An interrupt ends the turn with an error result. The text written so far
         // arrived as an assistant message first, and Claude is told it was stopped.
         state.interrupted = false;
         send({ type: "turn_interrupted", session, text: parts.join("\n\n") });
-      } else if (message.subtype === "success") {
-        send({ type: "turn_complete", session, text: parts.join("\n\n") });
-      } else {
+      } else if (message.subtype !== "success") {
         send({ type: "turn_failed", session, error: message.errors.join("; ") || message.subtype });
+      } else if (message.is_error) {
+        // An API error (a usage limit, an expired login) also ends the turn with
+        // "success", with the error as its text. It is not something the tutor said.
+        send({ type: "turn_failed", session, error: message.result });
+      } else {
+        send({ type: "turn_complete", session, text: parts.join("\n\n") });
       }
       return [];
     default:
@@ -265,7 +313,7 @@ function dispatch(line: string) {
       try {
         start(req);
       } catch (err) {
-        send({ type: "closed", session: req.session, error: err instanceof Error ? err.message : String(err) });
+        sendClosed(req.session, errorText(err));
       }
       break;
     case "user_message": {
@@ -273,11 +321,11 @@ function dispatch(line: string) {
       if (session) {
         session.busy = true;
         session.inbox.push(req.text);
-      } else send({ type: "closed", session: req.session, error: "the session is not running" });
+      } else sendClosed(req.session, "the session is not running");
       break;
     }
     case "tool_result":
-      pendingCalls.get(req.call)?.({ ok: req.ok, text: req.text });
+      pendingCalls.get(req.call)?.resolve({ ok: req.ok, text: req.text });
       pendingCalls.delete(req.call);
       break;
     case "interrupt": {
@@ -288,7 +336,7 @@ function dispatch(line: string) {
         session.interrupted = true;
         session.query.interrupt().catch((err) => {
           session.interrupted = false;
-          console.error(`interrupt failed: ${err instanceof Error ? err.message : String(err)}`);
+          console.error(`interrupt failed: ${errorText(err)}`);
         });
       }
       break;

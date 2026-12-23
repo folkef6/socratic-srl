@@ -133,6 +133,8 @@ export type SessionView = {
   note_edits: NoteEdit[];
   note: string | null;
   running: boolean;
+  /** Whether the tutor's turn is under way, rather than the learner's. */
+  tutor_turn: boolean;
   proposal: Structure | null;
   /** The model the running conversation was started with; null when it isn't running. */
   model: SessionModel | null;

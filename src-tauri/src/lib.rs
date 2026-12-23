@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{App, AppHandle, Emitter, Manager, State};
 
 use socratic_srl_core::library::{
     Library, MODELS, Message, Session, SessionKind, SessionRecord, Settings, Subject, SubjectMap,
@@ -206,13 +206,20 @@ fn session_view(d: State<Desktop>, session_id: i64) -> Cmd<SessionView> {
     d.tutor.view(session_id).map_err(err)
 }
 
-/// `SOCRATIC_SRL_SIDECAR` names the sidecar script; the default is the in-repo
-/// `sidecar/index.ts`, which is what `tauri dev` needs.
-fn sidecar_command() -> SidecarCommand {
-    match std::env::var_os("SOCRATIC_SRL_SIDECAR") {
-        Some(script) => SidecarCommand::node(script),
-        None => SidecarCommand::in_repo(),
+/// `SOCRATIC_SRL_SIDECAR` names the sidecar script. The default is the copy packed with
+/// an installed app (`npm run bundle`), or else the in-repo `sidecar/index.ts`, which is
+/// what `tauri dev` always uses.
+fn sidecar_command(app: &App) -> SidecarCommand {
+    if let Some(script) = std::env::var_os("SOCRATIC_SRL_SIDECAR") {
+        return SidecarCommand::node(script);
     }
+    if !tauri::is_dev()
+        && let Ok(resources) = app.path().resource_dir()
+        && let Some(packed) = SidecarCommand::packed(&resources.join("sidecar"))
+    {
+        return packed;
+    }
+    SidecarCommand::in_repo()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -222,7 +229,7 @@ pub fn run() {
             let data: PathBuf = app.path().app_data_dir()?;
             let library = Library::open(&data.join("socratic-srl.sqlite"), &data.join("notes"))?;
             let library = Arc::new(Mutex::new(library));
-            let tutor = Tutor::new(library.clone(), TutorConfig::new(sidecar_command()));
+            let tutor = Tutor::new(library.clone(), TutorConfig::new(sidecar_command(app)));
             app.manage(Desktop { library, tutor });
             Ok(())
         })

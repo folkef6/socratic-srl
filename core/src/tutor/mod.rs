@@ -110,6 +110,8 @@ pub struct SessionView {
     /// Whether the conversation is running. A session that hasn't ended and isn't
     /// running can be resumed.
     pub running: bool,
+    /// Whether the tutor's turn is under way, rather than the learner's.
+    pub tutor_turn: bool,
     /// A proposed structure waiting for the learner.
     pub proposal: Option<Structure>,
     /// The model the running conversation was started with. Settings changed since
@@ -129,6 +131,8 @@ pub struct SessionModel {
 /// A session whose conversation is running.
 struct Live {
     to_ui: mpsc::UnboundedSender<TutorEvent>,
+    /// Whether the tutor's turn is under way: from a message to the end of the turn.
+    tutor_turn: bool,
     /// A proposed structure waiting for the learner, with the tool call to answer.
     proposal: Option<(String, Structure)>,
     model: SessionModel,
@@ -217,13 +221,17 @@ impl Tutor {
         }
         let sidecar = self.running_sidecar(session_id).await?;
         let message = lock(&self.library).add_message(session_id, Role::User, text)?;
-        sidecar
+        set_tutor_turn(&self.live, session_id, true);
+        let sent = sidecar
             .send(&ToSidecar::UserMessage {
                 session: session_id,
                 text: text.to_owned(),
             })
-            .await?;
-        Ok(message)
+            .await;
+        if sent.is_err() {
+            set_tutor_turn(&self.live, session_id, false);
+        }
+        sent.map(|()| message)
     }
 
     /// Asks the tutor to wrap up: update the notes, end the session with its note, and
@@ -234,7 +242,8 @@ impl Tutor {
 
     /// Stops the tutor's turn under way, keeping the session: what it wrote so far is
     /// kept, Claude is told it was stopped, and the learner can answer. Changes it made
-    /// before it stopped stay. Does nothing if the turn is already over.
+    /// before it stopped stay, but a structure it was proposing is withdrawn: nothing
+    /// waits for the answer any more. Does nothing if the turn is already over.
     pub async fn interrupt(&self, session_id: i64) -> Result<()> {
         let sidecar = self.running_sidecar(session_id).await?;
         sidecar
@@ -293,8 +302,11 @@ impl Tutor {
                         )
                     }
                     Err(error) => {
-                        // Still waiting: the learner can fix it and accept again.
-                        if let Some(session) = lock(&self.live).get_mut(&session_id) {
+                        // Still waiting, unless the turn was stopped meanwhile: the
+                        // learner can fix it and accept again.
+                        if let Some(session) = lock(&self.live).get_mut(&session_id)
+                            && session.tutor_turn
+                        {
                             session.proposal = Some((call, proposed));
                         }
                         return Err(error);
@@ -343,13 +355,14 @@ impl Tutor {
             Some(path) => Some(library.notes().read(path)?),
             None => None,
         };
-        let (running, proposal, model) = match lock(&self.live).get(&session_id) {
+        let (running, tutor_turn, proposal, model) = match lock(&self.live).get(&session_id) {
             Some(live) => (
                 true,
+                live.tutor_turn,
                 live.proposal.as_ref().map(|(_, s)| s.clone()),
                 Some(live.model.clone()),
             ),
-            None => (false, None, None),
+            None => (false, false, None, None),
         };
         Ok(SessionView {
             messages: library.messages(session_id)?,
@@ -360,6 +373,7 @@ impl Tutor {
             changes,
             note,
             running,
+            tutor_turn,
             proposal,
             model,
         })
@@ -388,6 +402,7 @@ impl Tutor {
                 session.id,
                 Live {
                     to_ui: to_ui.clone(),
+                    tutor_turn: true,
                     proposal: None,
                     model: SessionModel {
                         label: model_label(&settings.model).to_owned(),
@@ -412,7 +427,6 @@ impl Tutor {
             live: self.live.clone(),
             session: session.clone(),
             notes_dir: notes_dir.clone(),
-            resuming: resume.is_some(),
             to_ui,
         };
         tokio::spawn(runner.run(from_sidecar));
@@ -481,13 +495,11 @@ struct Runner {
     live: LiveSessions,
     session: Session,
     notes_dir: PathBuf,
-    resuming: bool,
     to_ui: mpsc::UnboundedSender<TutorEvent>,
 }
 
 impl Runner {
     async fn run(self, mut from_sidecar: mpsc::UnboundedReceiver<FromSidecar>) {
-        let mut started = false;
         // Set once the tutor has ended the session; the conversation stops after the
         // turn that did it, so the goodbye still arrives.
         let mut ended: Option<Session> = None;
@@ -495,7 +507,6 @@ impl Runner {
         while let Some(event) = from_sidecar.recv().await {
             match event {
                 FromSidecar::Started { sdk_session_id, .. } => {
-                    started = true;
                     let stored = lock(&self.library)
                         .set_sdk_session_id(self.session.id, Some(&sdk_session_id));
                     self.report(stored);
@@ -503,6 +514,7 @@ impl Runner {
                 FromSidecar::TextDelta { text, .. } => self.emit(TutorEvent::TextDelta { text }),
                 FromSidecar::TurnComplete { text, .. } => {
                     let message = self.store_reply(&text);
+                    self.turn_over();
                     self.emit(TutorEvent::TurnComplete { message });
                     if ended.is_some() {
                         self.stop().await;
@@ -510,6 +522,7 @@ impl Runner {
                 }
                 FromSidecar::TurnInterrupted { text, .. } => {
                     let message = self.store_reply(&text);
+                    self.turn_over();
                     self.emit(TutorEvent::Interrupted { message });
                     // Stopped after it ended the session: the goodbye is cut short, but
                     // the session has still ended.
@@ -518,6 +531,7 @@ impl Runner {
                     }
                 }
                 FromSidecar::TurnFailed { error, .. } => {
+                    self.turn_over();
                     self.emit(TutorEvent::TurnFailed { error });
                     if ended.is_some() {
                         self.stop().await;
@@ -566,14 +580,16 @@ impl Runner {
                         Err(error) => self.report::<()>(Err(error)),
                     }
                 }
-                FromSidecar::Closed { error, .. } => {
+                FromSidecar::Closed {
+                    error,
+                    resume_failed,
+                    ..
+                } => {
                     match ended.take() {
                         Some(session) => self.emit(TutorEvent::Ended { session }),
                         None => {
                             let error = match error {
-                                Some(error) if self.resuming && !started => {
-                                    Some(self.resume_failed(error))
-                                }
+                                Some(error) if resume_failed => Some(self.resume_failed(error)),
                                 error => error,
                             };
                             self.emit(TutorEvent::Closed { error });
@@ -585,6 +601,15 @@ impl Runner {
         }
         self.sidecar.unsubscribe(self.session.id);
         lock(&self.live).remove(&self.session.id);
+    }
+
+    /// The tutor's turn has ended, one way or another: it is the learner's, and a
+    /// structure still waiting for them has no tool call left to answer.
+    fn turn_over(&self) {
+        if let Some(live) = lock(&self.live).get_mut(&self.session.id) {
+            live.tutor_turn = false;
+            live.proposal = None;
+        }
     }
 
     /// A proposed structure: refused at once if it can't be used, otherwise kept until
@@ -677,6 +702,12 @@ impl Runner {
                 error: error.to_string(),
             });
         }
+    }
+}
+
+fn set_tutor_turn(live: &LiveSessions, session_id: i64, tutor_turn: bool) {
+    if let Some(session) = lock(live).get_mut(&session_id) {
+        session.tutor_turn = tutor_turn;
     }
 }
 

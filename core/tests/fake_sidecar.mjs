@@ -3,6 +3,7 @@
 //   "tool:<name>:<json input>"  calls a tool and replies with its result
 //   "edit:<path>"               reports a note edit at <path>, relative to the notes folder
 //   "slow:<text>"               writes <text>, then keeps the turn going until interrupted
+//   "fail:<error>"              fails the turn, as an API error does
 //   anything else               is echoed back
 // A start with resume "broken" fails the way an unresumable conversation would.
 
@@ -27,7 +28,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   switch (req.type) {
     case "start":
       if (req.resume === "broken") {
-        send({ type: "closed", session: req.session, error: "no conversation found" });
+        send({ type: "closed", session: req.session, error: "no conversation found", resume_failed: true });
         return;
       }
       notesDirs.set(req.session, req.notes_dir);
@@ -44,6 +45,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       } else if (text.startsWith("slow:")) {
         slow.set(session, text.slice(5));
         send({ type: "text_delta", session, text: text.slice(5) });
+      } else if (text.startsWith("fail:")) {
+        send({ type: "turn_failed", session, error: text.slice(5) });
       } else if (text.startsWith("edit:")) {
         const path = `${notesDirs.get(session)}/${text.slice(5)}`;
         send({ type: "note_edited", session, path, old_string: "a", new_string: "b" });
@@ -55,7 +58,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     case "tool_result": {
       const session = pendingCalls.get(req.call);
-      pendingCalls.delete(req.call);
+      // An answer to a call whose turn was stopped goes nowhere.
+      if (!pendingCalls.delete(req.call)) return;
       reply(session, `${req.ok ? "ok" : "refused"}: ${req.text}`);
       break;
     }
@@ -65,9 +69,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         send({ type: "turn_interrupted", session: req.session, text: slow.get(req.session) });
         slow.delete(req.session);
       }
+      for (const [call, session] of pendingCalls) {
+        if (session !== req.session) continue;
+        pendingCalls.delete(call);
+        send({ type: "turn_interrupted", session, text: "" });
+      }
       break;
     case "stop":
-      send({ type: "closed", session: req.session, error: null });
+      send({ type: "closed", session: req.session, error: null, resume_failed: false });
       break;
   }
 });

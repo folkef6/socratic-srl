@@ -21,6 +21,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_sidecar.mjs");
+    fixture_with(SidecarCommand::node(script))
+}
+
+fn fixture_with(sidecar: SidecarCommand) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let mut library =
         Library::open(&dir.path().join("test.sqlite"), &dir.path().join("notes")).unwrap();
@@ -31,11 +36,7 @@ fn fixture() -> Fixture {
     let closures = library.create_concept(area.id, "Closures", "").unwrap();
 
     let library = Arc::new(Mutex::new(library));
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_sidecar.mjs");
-    let tutor = Tutor::new(
-        library.clone(),
-        TutorConfig::new(SidecarCommand::node(script)),
-    );
+    let tutor = Tutor::new(library.clone(), TutorConfig::new(sidecar));
     Fixture {
         _dir: dir,
         library,
@@ -274,6 +275,73 @@ async fn an_unresumable_conversation_falls_back_to_the_transcript() {
     assert_eq!(turn(&mut events).await, "What is a closure?");
 }
 
+#[tokio::test]
+async fn a_sidecar_that_dies_at_startup_leaves_the_conversation_resumable() {
+    // As when its dependencies are missing: it exits without a word about the session.
+    let f = fixture_with(SidecarCommand {
+        program: "node".into(),
+        args: vec![
+            "-e".into(),
+            "process.stdin.once('data', () => process.exit(1))".into(),
+        ],
+    });
+    let session = {
+        let mut library = f.library.lock().unwrap();
+        let session = library
+            .create_session(f.subject, SessionKind::DeepDive, &[f.closures])
+            .unwrap();
+        library
+            .set_sdk_session_id(session.id, Some("stored"))
+            .unwrap();
+        session
+    };
+
+    let mut events = f.tutor.resume(session.id).await.unwrap();
+    assert_eq!(
+        next(&mut events).await,
+        TutorEvent::Closed {
+            error: Some("the sidecar process exited".into())
+        }
+    );
+    let stored = f.library.lock().unwrap().session(session.id).unwrap();
+    assert_eq!(stored.sdk_session_id.as_deref(), Some("stored"));
+}
+
+#[tokio::test]
+async fn a_failed_turn_is_not_the_tutors_reply_and_hands_the_turn_back() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::DeepDive, &[f.closures])
+        .await
+        .unwrap();
+    assert!(f.tutor.view(session.id).unwrap().tutor_turn);
+    turn(&mut events).await;
+    assert!(!f.tutor.view(session.id).unwrap().tutor_turn);
+
+    f.tutor
+        .send(session.id, "fail:usage limit reached")
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut events).await,
+        TutorEvent::TurnFailed {
+            error: "usage limit reached".into()
+        }
+    );
+    // The learner's message is the last one stored, but it is their turn again.
+    let view = f.tutor.view(session.id).unwrap();
+    assert_eq!(view.messages.last().unwrap().role, Role::User);
+    assert!(view.running && !view.tutor_turn);
+
+    f.tutor.send(session.id, "slow:Hm").await.unwrap();
+    assert!(f.tutor.view(session.id).unwrap().tutor_turn);
+    next(&mut events).await;
+    f.tutor.interrupt(session.id).await.unwrap();
+    next(&mut events).await;
+    assert!(!f.tutor.view(session.id).unwrap().tutor_turn);
+}
+
 const PROPOSAL: &str = r#"tool:propose_structure:{"areas":[{"name":"JavaScript","concepts":[{"name":"Scope"},{"name":"Closures","prerequisites":["Scope"]}]}]}"#;
 
 #[tokio::test]
@@ -355,6 +423,41 @@ async fn a_proposed_structure_waits_for_the_learner() {
     let areas: Vec<i64> = view.focus.iter().map(|c| c.area_id).collect();
     assert_eq!(areas[0], areas[2]);
     assert_ne!(areas[0], areas[1]);
+}
+
+#[tokio::test]
+async fn stopping_the_turn_withdraws_the_proposal() {
+    let f = fixture();
+    let (session, mut events) = f
+        .tutor
+        .start(f.subject, SessionKind::Placement, &[])
+        .await
+        .unwrap();
+    turn(&mut events).await;
+    f.tutor.send(session.id, PROPOSAL).await.unwrap();
+    let TutorEvent::Proposal { structure } = next(&mut events).await else {
+        panic!("expected a proposal");
+    };
+
+    // The stop was asked for just before the proposal arrived.
+    f.tutor.interrupt(session.id).await.unwrap();
+    assert_eq!(
+        next(&mut events).await,
+        TutorEvent::Interrupted { message: None }
+    );
+    assert_eq!(f.tutor.view(session.id).unwrap().proposal, None);
+    // The tutor wouldn't hear of it, so it can't be accepted, and nothing is saved.
+    assert!(
+        f.tutor
+            .answer_proposal(session.id, ProposalAnswer::Accept { structure })
+            .await
+            .is_err()
+    );
+    let map = f.library.lock().unwrap().subject_map(f.subject).unwrap();
+    assert_eq!(map.areas.len(), 1);
+
+    f.tutor.send(session.id, "hello").await.unwrap();
+    assert_eq!(turn(&mut events).await, "echo: hello");
 }
 
 #[tokio::test]

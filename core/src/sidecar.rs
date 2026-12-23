@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -92,6 +92,9 @@ pub enum FromSidecar {
     Closed {
         session: i64,
         error: Option<String>,
+        /// Whether it ended because Claude refused to continue the conversation named by
+        /// `Start::resume`. Not set when something else kept it from starting.
+        resume_failed: bool,
     },
 }
 
@@ -129,6 +132,17 @@ impl SidecarCommand {
     /// The in-repo `sidecar/index.ts`, for development.
     pub fn in_repo() -> SidecarCommand {
         SidecarCommand::node(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sidecar/index.ts"))
+    }
+
+    /// The copy an installed app carries in `dir`, along with the Node that runs it
+    /// (`scripts/pack-sidecar.mjs`). `None` if it isn't there.
+    pub fn packed(dir: &Path) -> Option<SidecarCommand> {
+        let node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+        let script = dir.join("index.ts");
+        (node.is_file() && script.is_file()).then(|| SidecarCommand {
+            program: node.into(),
+            args: vec![script.into()],
+        })
     }
 }
 
@@ -220,6 +234,7 @@ async fn read_events(stdout: tokio::process::ChildStdout, routes: Routes, alive:
         let _ = route.send(FromSidecar::Closed {
             session,
             error: Some("the sidecar process exited".into()),
+            resume_failed: false,
         });
     }
 }
@@ -231,6 +246,22 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_sidecar_runs_on_its_own_node() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(SidecarCommand::packed(dir.path()).is_none());
+        let node = dir
+            .path()
+            .join(if cfg!(windows) { "node.exe" } else { "node" });
+        let script = dir.path().join("index.ts");
+        std::fs::write(&script, "").unwrap();
+        assert!(SidecarCommand::packed(dir.path()).is_none(), "no Node");
+        std::fs::write(&node, "").unwrap();
+        let command = SidecarCommand::packed(dir.path()).unwrap();
+        assert_eq!(command.program, node);
+        assert_eq!(command.args, [script]);
+    }
 
     #[test]
     fn messages_use_the_sidecars_field_names() {
@@ -256,13 +287,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(call.session(), 2);
-        let closed: FromSidecar =
-            serde_json::from_str(r#"{"type":"closed","session":2,"error":null}"#).unwrap();
+        let closed: FromSidecar = serde_json::from_str(
+            r#"{"type":"closed","session":2,"error":null,"resume_failed":false}"#,
+        )
+        .unwrap();
         assert_eq!(
             closed,
             FromSidecar::Closed {
                 session: 2,
-                error: None
+                error: None,
+                resume_failed: false,
             }
         );
     }
